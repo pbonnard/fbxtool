@@ -618,13 +618,26 @@ ${path.basename(second)}`);
     check('the dielectric half keeps the colour the metal half reflects away',
       red(sampled.left) > 20 && red(sampled.left) > red(sampled.right) + 10,
       `${show(sampled.left)} against ${show(sampled.right)}`);
-    // Without the map the factor alone stands, and it says pure metal: the
-    // whole quad turns to reflected sky and its own red is cancelled. That is
-    // the tyre, and it is what the map is read to avoid.
-    check('and without the map the factor alone makes a mirror of both',
-      red(flat.left) < 10 && red(flat.right) < 10
+    /* Without the map the factor alone stands, and it says pure metal: both
+     * halves read alike, and neither keeps the diffuse the dielectric half
+     * had. That is the tyre, and the split between the two is what the map is
+     * read for. */
+    check('and without the map the factor alone makes metal of both',
+      Math.abs(red(flat.left) - red(flat.right)) < 15
       && (flat.left[0] + flat.left[1] + flat.left[2])
-        > (sampled.left[0] + sampled.left[1] + sampled.left[2]),
+        < (sampled.left[0] + sampled.left[1] + sampled.left[2]),
+      `${show(flat.left)} against ${show(flat.right)}`);
+
+    /* And what that metal reflects is its own colour, which the picture is.
+     *
+     * A metal's reflectance is its base colour; where the base colour is a
+     * picture, the flat factor beside it is not that colour — glTF leaves it
+     * white precisely because the texture carries it. Split on the factor the
+     * quad reflects a white sky and its red never reaches the screen at all:
+     * a Honda Civic states a metalness of 0.2 to 0.66 on twelve of its twenty
+     * textured materials, and every one of them came out as pale plastic. */
+    check('and reflects the picture rather than a white sky',
+      red(flat.left) > 20 && red(flat.right) > 20,
       `${show(flat.left)} against ${show(flat.right)}`);
 
     // And the row says which file each slot wants, so a metalness of 1 over a

@@ -14612,14 +14612,31 @@ ${SHADOW_LOOKUP}
     // is. Not the same as the tint flag below, which says whether a
     // material colour is read through its picture.
     float lensFilter = 0.0;
-    // And the picture itself, kept for the metalness split further down.
-    vec3 picture = vec3(1.0);
     if (uMode == 0 && uPaletteSize > 0) {
       vec4 entry = texelFetch(uPalette, ivec2(slot, 0), 0);
       vec4 finish = texelFetch(uPalette, ivec2(slot, 1), 0);
-      albedo = entry.rgb;
-      f0 = finish.rgb;
       roughness = clamp(finish.a, 0.05, 1.0);
+      /* How much of this surface is a conductor, and the two halves the
+       * palette has already been split into by it, put back together.
+       *
+       * The split is undone here and done again at the bottom, once the
+       * picture has been read, because what a metal reflects is its own base
+       * colour — and where that colour is a picture, the flat one beside it is
+       * not it. A Honda Civic states a metalness between 0.2 and 0.66 on its
+       * grilles, its interior, its wheels and its calipers, and leaves
+       * its base colour factor white because the colour is in the texture: split on
+       * the flat colour alone, all twelve reflect plain white, the map reaches
+       * only the diffuse half, and the car comes out as pale plastic with its
+       * base colour gone.
+       */
+      float conductor = clamp(extra.a, 0.0, 1.0);
+      albedo = conductor >= 0.999 ? finish.rgb
+        : min(entry.rgb / max(1.0 - conductor, 1e-3), vec3(1.0));
+      // And what it returns with none of that colour in it: the 4% a
+      // dielectric reflects, unless the file stated another.
+      f0 = conductor >= 0.999 ? vec3(0.04)
+        : max((finish.rgb - albedo * conductor) / max(1.0 - conductor, 1e-3),
+              vec3(0.0));
       /* Or the same surface as the game states it, where the switch is on and
        * this material came from a file that states one.
        *
@@ -14638,24 +14655,24 @@ ${SHADOW_LOOKUP}
        * other. */
       vec4 game = texelFetch(uPalette, ivec2(slot, 9), 0);
       if (uShaders == 1 && game.a > 0.5) {
-        /* The split undone, rather than what it produced thrown away.
+        /* What the split produced is kept rather than thrown away.
          *
          * A skin's paint and a colour set by hand have already multiplied into
          * this albedo — the paint is the file's own weight times what the skin
          * says, which is how a car wears a livery — so substituting the file's
          * weight here would unpaint every car the moment the switch went on.
-         * Dividing the metalness back out keeps both, and on the great
-         * majority of materials the metalness is nought and this changes
-         * nothing at all: what the switch does there is the reflection alone.
+         * It is already the colour before the split, undone above, so both
+         * survive.
          *
          * Where the split took the whole of the diffuse — a material read as a
-         * pure conductor — there is nothing left to divide back out, and the
-         * file's own weight is what it was. A paint is already lost on such a
-         * material before this, since it was multiplied by the same nought. */
-        float conductor = clamp(extra.a, 0.0, 1.0);
-        albedo = conductor >= 0.999 ? vec3(game.r)
-          : min(albedo / max(1.0 - conductor, 1e-3), vec3(1.0));
+         * pure conductor — there was nothing to undo, and the file's own
+         * weight is what it was. A paint is already lost on such a material
+         * before this, since it was multiplied by the same nought. */
+        albedo = conductor >= 0.999 ? vec3(game.r) : albedo;
         f0 = vec3(game.g);
+        // And no conductor and no split at all: the reflection is the Fresnel
+        // the file stated rather than one a metalness produced.
+        conductor = 0.0;
       }
       // The alpha of the first row carries this material's texture layer,
       // offset by one so that zero means "no texture".
@@ -14668,7 +14685,6 @@ ${SHADOW_LOOKUP}
         // to be multiplied through it, which is how a car's paint is stated.
         // The sampler is sRGB, so this is already linear.
         vec4 painted = texture(uTextures, vec3(vUv * tiling.x, float(layer)));
-        picture = painted.rgb;
         albedo = tinted ? painted.rgb * albedo : painted.rgb;
         /* …and its fourth channel is how much of the surface is there, for a
          * material that said that is where its transparency lives.
@@ -14727,38 +14743,28 @@ ${SHADOW_LOOKUP}
         }
       }
 
-      /* A metallic-roughness map, where the material has one.
-       *
-       * The palette arrives already split into a diffuse and a reflectance by
-       * one metalness for the whole material. A map says the metalness is
-       * different at every texel — so the split is undone and done again here,
-       * per pixel. Without this a tyre whose file leaves metallicFactor out
-       * takes glTF's default of 1 and draws as a white mirror: at full
-       * metalness the diffuse term is cancelled outright, and the tread the
-       * base colour image carries never reaches the screen. */
+      /* A metallic-roughness map, where the material has one: it says the
+       * metalness is different at every texel rather than one for the whole
+       * material. Without this a tyre whose file leaves metallicFactor out
+       * takes glTF's default of 1 and draws as a white mirror. */
       int finishLayer = int(extra.b + 0.5) - 1;
+      float metalness = conductor;
       if (uUseTextures == 1 && finishLayer >= 0) {
         // glTF keeps roughness in green and metalness in blue, each of them
         // multiplying the factor stated beside it.
         vec3 mr = texture(uFinish, vec3(vUv, float(finishLayer))).rgb;
-        float stated = clamp(extra.a, 0.0, 1.0);
-        /* The colour before the split, which is what the metalness is applied
-         * to again per pixel.
-         *
-         * The two halves put back together, times the picture where the
-         * material reads its colour through one. Taking the albedo as it
-         * stands instead undoes nothing: a material tinting its texture has
-         * already had the split multiplied into it, and at full metalness that
-         * is zero — and a glTF whose base colour factor multiplies its base
-         * colour image, which is what glTF says it does, would draw black. */
-        vec3 factor = stated >= 0.999 ? f0
-          : entry.rgb / max(1.0 - stated, 1e-3);
-        vec3 base = layer >= 0 ? (tinted ? picture * factor : picture) : factor;
-        float m = clamp(stated * mr.b, 0.0, 1.0);
+        metalness = clamp(conductor * mr.b, 0.0, 1.0);
         roughness = clamp(roughness * mr.g, 0.05, 1.0);
-        albedo = base * (1.0 - m);
-        f0 = mix(vec3(0.04), base, m);
       }
+      /* And the split, once, on the colour this pixel actually is — the
+       * picture, the grain over it and the lens through it, all of which are
+       * the base colour as much as the flat number they multiplied.
+       *
+       * What a metal reflects is that colour; what is left of the light after
+       * it is what the diffuse takes. Done here rather than on the palette so
+       * that a picture reaches the reflection and not only the diffuse. */
+      f0 = mix(f0, albedo, metalness);
+      albedo *= 1.0 - metalness;
     } else if (uMode == 1) {
       albedo = indexColour(vMaterial);
       opacity = 1.0;
