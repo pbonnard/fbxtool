@@ -67,20 +67,6 @@ def _node_env() -> dict[str, str]:
     return env
 
 
-@pytest.fixture(scope="session")
-def built() -> Path:
-    """Build the WASM module and the single-file page."""
-    if shutil.which("clang") is None:
-        pytest.skip("clang is required to build the WebAssembly module")
-    # The interpreter running the tests, not whatever "python3" happens to
-    # name: on Windows that is as likely to be an unrelated install, or the
-    # Store's stub, as the one the suite is running under.
-    result = _run([sys.executable, str(WEB / "build.py")], cwd=str(ROOT))
-    if result.returncode != 0:
-        pytest.fail(f"web build failed:\n{result.stdout}\n{result.stderr}")
-    return PAGE
-
-
 @needs_clang
 def test_wasm_module_is_self_contained(built):
     """No imports means no runtime, no glue and no network."""

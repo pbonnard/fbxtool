@@ -146,3 +146,23 @@ def real_blend_path() -> str:
     if candidate and Path(candidate).is_file():
         return candidate
     pytest.skip("set FBXTOOL_BLEND to a real .blend file to run this test")
+
+
+@pytest.fixture(scope="session")
+def built() -> Path:
+    """Build the WASM module and the single-file page.
+
+    Session-scoped and shared, because more than one module needs the page:
+    the browser harnesses run in it, and the command-line converter drives the
+    exporter inside it.
+    """
+    if shutil.which("clang") is None:
+        pytest.skip("clang is required to build the WebAssembly module")
+    # The interpreter running the tests, not whatever "python3" happens to
+    # name: on Windows that is as likely to be an unrelated install, or the
+    # Store's stub, as the one the suite is running under.
+    result = subprocess.run([sys.executable, str(ROOT / "web" / "build.py")],
+                            cwd=str(ROOT), capture_output=True, text=True)
+    if result.returncode != 0:
+        pytest.fail(f"web build failed:{chr(10)}{result.stdout}{chr(10)}{result.stderr}")
+    return ROOT / "web" / "dist" / "fbxview.html"

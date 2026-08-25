@@ -19,7 +19,7 @@ the viewer apply to all formats unchanged.
 ## Install
 
 ```sh
-pip install .                  # installs the fbxinfo command
+pip install .                  # installs fbxinfo and kn5togltf
 python3 -m fbxtool scene.fbx   # or run from a checkout, no install
 ```
 
@@ -197,6 +197,46 @@ everywhere.
 - A clip naming a node that carries no mesh moves everything hanging off it, so a rigged door swings from its hinge.
 - Applied as one matrix per part rather than by rebuilding the scene: the difference between where the clip puts a part and where the file had it, in the vertex stage of all three passes, so the picture, the ground shadow and what the mouse can land on agree.
 - **Not written out**: neither glTF nor FBX is given the clip. What leaves is the car at whichever position it is standing at.
+
+## Converting a car
+
+```sh
+kn5togltf car/                        # list the skins, ask which one, write it
+kn5togltf car/ --list                 # list them and stop
+kn5togltf car/ --skin "Rosso Corsa"   # wear that one, no questions
+kn5togltf car/ --no-skin              # the car as the file has it, unpainted
+kn5togltf car/ --shaders              # write the game's own material model
+kn5togltf car/ --format gltf -o out/  # a .gltf beside its .bin
+```
+
+A car is a folder rather than a file — the `.kn5` holds it unpainted and
+everything under `skins/<name>/` replaces the textures of that name — so
+converting one means answering which skin. Named with `--skin` it is worn
+without asking; named as neither that nor `--no-skin`, the skins are listed with
+what each paints and one is asked for, by number or by name.
+
+- **`--shaders`** writes the game's own reading of a material rather than the
+  PBR one derived from it. Either way the game's own numbers travel in `extras`,
+  and the glTF core stays inside what a stranger can render; what moves is the
+  materials the reader inferred a metalness for — 7 of a BMW Z3's 70, none of a
+  Ferrari 456's 16.
+- The exporter is the viewer's own (`web/app/gltf.js`), driven through a
+  headless Chromium by `tools/kn5_to_gltf.js`. There is one exporter, not two:
+  it needs a canvas to decode a DDS and to bake a tiled grain into the picture
+  it multiplies, so what this command writes is the file the Export button
+  writes by construction rather than by agreement.
+- **Needs `node` and `playwright`** for that reason, and a built page
+  (`python3 web/build.py`). Installed globally, playwright is found the way the
+  test harnesses find it — `npm root -g` into `NODE_PATH`.
+- The folder is staged down to what is worth reading before it is handed over:
+  the model, the car's own config, the chosen skin whole, and every other skin's
+  `ext_config.ini` and `cm_skin.json`. The page reads at most 512 files from a
+  drop and a real car folder is often more — a BMW Z3's is 636 — so a skin at
+  the end of the alphabet would otherwise be dropped before anything saw it.
+  Those two settings files are kept for every skin because what a car calls its
+  paint is settled across the whole folder when it names it nowhere. Staged by
+  hard link, so a 200 MB model costs nothing to lay out.
+- Animation is not written: what leaves is the car standing still.
 
 ## Web viewer
 
@@ -395,6 +435,7 @@ node web/test/flip.js samples/scene_parts.fbx        # mirroring, and its windin
 node web/test/turn.js samples/scene_parts.fbx        # facing the other way
 node web/test/skin.js <car folder> <other.kn5>       # putting a skin on a car
 node web/test/animation.js car/                      # the .ksanim clips beside a car
+python3 -m pytest tests/test_convert.py              # the kn5 -> glTF command
 node web/test/shaders.js <dir> <chrome.kn5> <paint.kn5> <plain.fbx>  # the shaders switch
 node web/test/acmaps.js <dark.kn5> <bright.kn5> <tiled.kn5>  # the per-texel finish
 node web/test/drop.js samples/pyramid.obj samples/pyramid.mtl samples/checker.png

@@ -22,6 +22,7 @@ classifiers = [
 
 [project.scripts]
 fbxinfo = "fbxtool.cli:main"
+kn5togltf = "fbxtool.convert:main"
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
