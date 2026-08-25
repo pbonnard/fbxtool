@@ -235,6 +235,20 @@ const FbxGltf = (function () {
         out.extensions.KHR_materials_specular = { specularColorFactor: factor };
       }
     }
+    /* And how much of the light goes through the surface rather than off it,
+     * which is what glass is and what an alpha does not say.
+     *
+     * The two travel apart because they answer different questions, and a
+     * windscreen states both: a Honda Civic's says a quarter alpha and full
+     * transmission. Folded together on the way in and dropped on the way out,
+     * it came back at alpha nought with no extension beside it — a sheet that
+     * was not there at all, and nothing left to say it had ever been glass. */
+    const through = typeof entry.transmission === 'number'
+      ? Math.min(Math.max(entry.transmission, 0), 1) : 0;
+    if (through > 0) {
+      out.extensions = out.extensions || {};
+      out.extensions.KHR_materials_transmission = { transmissionFactor: through };
+    }
     /* And everything else the file said, under `extras`.
      *
      * glTF describes one shading model, and a game states a surface in rather

@@ -653,6 +653,11 @@ const FbxAnalyze = (function () {
       coat,
       coatRoughness,
       opacity: clamp(opacity, 0, 1),
+      /* How much of the light goes through the surface rather than off it,
+       * which is what glass is and what an alpha does not say. Kept beside the
+       * opacity rather than folded into it: the two answer different questions
+       * and a file stating both has to get both back. */
+      transmission: clamp(number(source.Transmission, 0), 0, 1),
       metallic: metalness !== null ? clamp(metalness, 0, 1)
         : clamp(number(source.Metallic, 0), 0, 1),
       // How the file itself asked to be blended, where it said so at all — an

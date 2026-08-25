@@ -2186,9 +2186,15 @@
     return text;
   }
 
-  /** How many of a palette's materials the file marks as see-through. */
+  /** How many of a palette's materials the file marks as see-through.
+   *
+   * Either way it said so: how much of the surface is there, and how much of
+   * the light goes through what is. Glass is routinely written as the second
+   * over a surface that is fully the first.
+   */
   function seeThrough(palette) {
-    const count = palette.filter((m) => m.opacity < 0.996).length;
+    const count = palette.filter(
+      (m) => m.opacity * (1 - (m.transmission || 0)) < 0.996).length;
     return count ? ` · ${count} see-through` : '';
   }
 
@@ -3850,7 +3856,8 @@
     'DisplacementColor', 'DisplacementFactor', 'VectorDisplacementColor',
     'VectorDisplacementFactor', 'SpecularColor', 'SpecularFactor', 'Shininess',
     'ShininessExponent', 'ReflectionColor', 'ReflectionFactor', 'Metallic',
-    'Roughness', 'AlphaMode', 'AlphaCutoff', 'TintsTexture', 'ShaderName',
+    'Roughness', 'AlphaMode', 'AlphaCutoff', 'Transmission', 'TintsTexture',
+    'ShaderName',
   ]);
 
   /**
@@ -3938,6 +3945,10 @@
       coat: look.coat,
       coatRoughness: look.coatRoughness,
       opacity: look.opacity,
+      /* And how much of the light goes through rather than off it, which is
+       * what a sheet of glass is. Read but never edited, like the blend mode
+       * beside it: it is carried so an export can put it back. */
+      transmission: look.transmission,
       // Whatever the file says it is: a .blend and a glTF state a metalness
       // outright, and so does an FBX written from a Physical Material or a
       // standardSurface. A plain Phong material states none, and is a
@@ -3961,6 +3972,7 @@
         emissive: look.emissive.slice(),
         roughness: look.roughness,
         opacity: look.opacity,
+        transmission: look.transmission,
         metallic: look.metallic,
         alphaMode: look.alphaMode,
         alphaCutoff: look.alphaCutoff,

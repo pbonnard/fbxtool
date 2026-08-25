@@ -1967,8 +1967,18 @@ ${SHADOW_LOOKUP}
         data[i * 4 + 3] = Math.max(0, layer + 1);
         data[(width + i) * 4 + 3] = Math.min(1, Math.max(0.05,
           typeof material.roughness === 'number' ? material.roughness : 0.5));
-        const opacity = typeof material.opacity === 'number'
-          ? Math.min(1, Math.max(0, material.opacity)) : 1;
+        /* How much of what stands behind it this surface hides: how much of
+         * the surface is there at all, times how much of the light it stops.
+         * The two are stated apart because they answer different questions —
+         * a windscreen at a quarter alpha and full transmission is a sheet you
+         * see through, not a sheet that is a quarter there — and they only
+         * have to be one number here, where something is drawn. What it
+         * reflects is added back at the bottom of the shader, so a sheet that
+         * hides nothing is still a sheet. */
+        const through = typeof material.transmission === 'number'
+          ? Math.min(1, Math.max(0, material.transmission)) : 0;
+        const opacity = (typeof material.opacity === 'number'
+          ? Math.min(1, Math.max(0, material.opacity)) : 1) * (1 - through);
         data[(width * 2 + i) * 4] = opacity;
         // Which material this slot belongs to, for the highlight.
         data[(width * 2 + i) * 4 + 1] = Number.isInteger(material.group) ? material.group : -1;

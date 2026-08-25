@@ -415,12 +415,18 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
             metallic = 0.0
             base[3] = tinted[3]
 
-        # Glass is written as transmission over an opaque material, so what
-        # the file lets through counts against its opacity as much as its
-        # alpha does.
+        # Glass is written as transmission over an opaque material, and the
+        # two are not the same statement: an alpha says how much of the
+        # surface is there at all, a transmission how much of the light goes
+        # through the part that is.  Folded into one number here, both are
+        # lost — a Honda Civic's windscreen states a quarter alpha and full
+        # transmission and came back stating neither, so it went out again as
+        # a sheet at alpha nought with nothing left to say why.  They are
+        # carried apart and put together only where something has to be drawn.
         through = (extensions.get("KHR_materials_transmission") or {}).get("transmissionFactor")
-        alpha = base[3] if material.get("alphaMode") == "BLEND" else 1.0
-        opacity = min(alpha, 1.0 - float(through) if isinstance(through, (int, float)) else 1.0)
+        transmission = (min(max(float(through), 0.0), 1.0)
+                        if isinstance(through, (int, float)) else 0.0)
+        opacity = base[3] if material.get("alphaMode") == "BLEND" else 1.0
 
         # What the surface gives off on its own, and how the file asked to be
         # blended.  Neither is edited anywhere; both are lost if not read.
@@ -457,6 +463,8 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
         ]
         if material.get("alphaCutoff") is not None:
             props.append(_p70("AlphaCutoff", "Number", _d(material["alphaCutoff"])))
+        if transmission > 0:
+            props.append(_p70("Transmission", "Number", _d(transmission)))
         name = material.get("name") or f"material{index}"
         build.objects.append(
             _node("Material", [_l(uid), _s(f"{name}\x00\x01Material"), _s("")], [

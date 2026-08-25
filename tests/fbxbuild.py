@@ -1490,12 +1490,27 @@ def build_gltf(image: bytes | None = None,
     return json.dumps(document).encode("utf-8"), buffer
 
 
-def build_glb(image: bytes | None = None) -> bytes:
-    """The same scene as a .glb: JSON and buffer in one container."""
+def build_glb(image: bytes | None = None, *, glass: bool = False) -> bytes:
+    """The same scene as a .glb: JSON and buffer in one container.
+
+    ``glass`` makes the material a windscreen the way a Sketchfab car
+    writes one: a quarter alpha under a blend mode, and full transmission
+    in the extension beside it.  The two say different things and a reader
+    folding them together loses both.
+    """
     image = checker_png() if image is None else image
     buffer, views = _gltf_buffer(image)
     document = gltf_document(image, buffer_uri=None,
                              buffer_length=len(buffer), views=views)
+    if glass:
+        material = document["materials"][0]
+        material["alphaMode"] = "BLEND"
+        material["pbrMetallicRoughness"]["baseColorFactor"] = [0.1, 0.1, 0.1, 0.25]
+        material["pbrMetallicRoughness"]["metallicFactor"] = 0.0
+        material.setdefault("extensions", {})["KHR_materials_transmission"] = {
+            "transmissionFactor": 1.0,
+        }
+        document["extensionsUsed"] = ["KHR_materials_transmission"]
     json_chunk = json.dumps(document).encode("utf-8")
     json_chunk += b" " * (-len(json_chunk) % 4)
     binary = buffer + b"\x00" * (-len(buffer) % 4)

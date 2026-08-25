@@ -3898,12 +3898,18 @@ const FbxGltfIn = (function () {
         if (tinted[3] !== undefined) base[3] = tinted[3];
       }
 
-      // Glass is written as transmission over an opaque material, so what the
-      // file lets through counts against its opacity as much as its alpha.
-      const transmission = (extensions.KHR_materials_transmission || {}).transmissionFactor;
-      const alpha = material.alphaMode === 'BLEND' && base[3] !== undefined ? base[3] : 1;
-      const opacity = Math.min(alpha,
-        typeof transmission === 'number' ? 1 - transmission : 1);
+      /* Glass is written as transmission over an opaque material, and the two
+       * are not the same statement: an alpha says how much of the surface is
+       * there at all, a transmission how much of the light goes through the
+       * part that is. Folded into one number here, both are lost — a Honda
+       * Civic's windscreen states a quarter alpha and full transmission and
+       * came back stating neither, so it went out again as a sheet at alpha
+       * nought, invisible, with nothing left to say why. They are carried
+       * apart and put together only where something has to be drawn. */
+      const through = (extensions.KHR_materials_transmission || {}).transmissionFactor;
+      const transmission = typeof through === 'number'
+        ? Math.min(Math.max(through, 0), 1) : 0;
+      const opacity = material.alphaMode === 'BLEND' && base[3] !== undefined ? base[3] : 1;
 
       // What the surface gives off on its own, and how the file asked to be
       // blended. Neither is edited here; both are lost if they are not read.
@@ -3934,6 +3940,7 @@ const FbxGltfIn = (function () {
       if (material.alphaCutoff !== undefined) {
         props.push(p70('AlphaCutoff', 'Number', D(material.alphaCutoff)));
       }
+      if (transmission > 0) props.push(p70('Transmission', 'Number', D(transmission)));
       /* And whatever the writer put under `extras`, which is where a material
        * richer than glTF describes keeps the rest of itself.
        *
@@ -10816,6 +10823,11 @@ const FbxAnalyze = (function () {
       coat,
       coatRoughness,
       opacity: clamp(opacity, 0, 1),
+      /* How much of the light goes through the surface rather than off it,
+       * which is what glass is and what an alpha does not say. Kept beside the
+       * opacity rather than folded into it: the two answer different questions
+       * and a file stating both has to get both back. */
+      transmission: clamp(number(source.Transmission, 0), 0, 1),
       metallic: metalness !== null ? clamp(metalness, 0, 1)
         : clamp(number(source.Metallic, 0), 0, 1),
       // How the file itself asked to be blended, where it said so at all — an
@@ -11295,6 +11307,11 @@ const FbxPalette = (function () {
         ? set.roughness : file.roughness;
       const opacity = set && typeof set.opacity === 'number' ? set.opacity : null;
       entry.opacity = opacity === null ? file.opacity : opacity;
+      /* What the surface lets through, which nothing here edits — the slider
+       * beside it sets how much of the surface is there, which is the other
+       * question. Set by hand it is an answer about transparency and stands on
+       * its own, the same way the blend mode below does. */
+      entry.transmission = opacity === null ? (file.transmission || 0) : 0;
 
       /* How the file asked to be blended stands until the opacity is actually
        * edited — an opacity factor is not the only place transparency lives,
@@ -11874,6 +11891,20 @@ const FbxGltf = (function () {
         out.extensions = out.extensions || {};
         out.extensions.KHR_materials_specular = { specularColorFactor: factor };
       }
+    }
+    /* And how much of the light goes through the surface rather than off it,
+     * which is what glass is and what an alpha does not say.
+     *
+     * The two travel apart because they answer different questions, and a
+     * windscreen states both: a Honda Civic's says a quarter alpha and full
+     * transmission. Folded together on the way in and dropped on the way out,
+     * it came back at alpha nought with no extension beside it — a sheet that
+     * was not there at all, and nothing left to say it had ever been glass. */
+    const through = typeof entry.transmission === 'number'
+      ? Math.min(Math.max(entry.transmission, 0), 1) : 0;
+    if (through > 0) {
+      out.extensions = out.extensions || {};
+      out.extensions.KHR_materials_transmission = { transmissionFactor: through };
     }
     /* And everything else the file said, under `extras`.
      *
@@ -12541,7 +12572,15 @@ const FbxOut = (function () {
        * power, which is what every reader here turns back into a roughness. */
       p70('ShininessExponent', 'Number',
         D(Math.max(2 / Math.max(roughness ** 4, 1e-6) - 2, 0))),
-      p70('Opacity', 'Number', D(typeof entry.opacity === 'number' ? entry.opacity : 1)),
+      /* FBX has one field for how much of what is behind a surface it hides,
+       * and no way to say which half of that is the surface not being there
+       * and which is the light going through it. So the two are multiplied
+       * back into the one number this format has: a windscreen at a quarter
+       * alpha and full transmission is a sheet you see through. */
+      p70('Opacity', 'Number',
+        D((typeof entry.opacity === 'number' ? entry.opacity : 1)
+          * (1 - (typeof entry.transmission === 'number'
+            ? Math.min(Math.max(entry.transmission, 0), 1) : 0)))),
     ];
     const emissive = entry.emissive || [0, 0, 0];
     if (emissive.some((c) => c > 0)) {
@@ -15721,8 +15760,18 @@ ${SHADOW_LOOKUP}
         data[i * 4 + 3] = Math.max(0, layer + 1);
         data[(width + i) * 4 + 3] = Math.min(1, Math.max(0.05,
           typeof material.roughness === 'number' ? material.roughness : 0.5));
-        const opacity = typeof material.opacity === 'number'
-          ? Math.min(1, Math.max(0, material.opacity)) : 1;
+        /* How much of what stands behind it this surface hides: how much of
+         * the surface is there at all, times how much of the light it stops.
+         * The two are stated apart because they answer different questions —
+         * a windscreen at a quarter alpha and full transmission is a sheet you
+         * see through, not a sheet that is a quarter there — and they only
+         * have to be one number here, where something is drawn. What it
+         * reflects is added back at the bottom of the shader, so a sheet that
+         * hides nothing is still a sheet. */
+        const through = typeof material.transmission === 'number'
+          ? Math.min(1, Math.max(0, material.transmission)) : 0;
+        const opacity = (typeof material.opacity === 'number'
+          ? Math.min(1, Math.max(0, material.opacity)) : 1) * (1 - through);
         data[(width * 2 + i) * 4] = opacity;
         // Which material this slot belongs to, for the highlight.
         data[(width * 2 + i) * 4 + 1] = Number.isInteger(material.group) ? material.group : -1;
@@ -19042,9 +19091,15 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     return text;
   }
 
-  /** How many of a palette's materials the file marks as see-through. */
+  /** How many of a palette's materials the file marks as see-through.
+   *
+   * Either way it said so: how much of the surface is there, and how much of
+   * the light goes through what is. Glass is routinely written as the second
+   * over a surface that is fully the first.
+   */
   function seeThrough(palette) {
-    const count = palette.filter((m) => m.opacity < 0.996).length;
+    const count = palette.filter(
+      (m) => m.opacity * (1 - (m.transmission || 0)) < 0.996).length;
     return count ? ` · ${count} see-through` : '';
   }
 
@@ -20706,7 +20761,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     'DisplacementColor', 'DisplacementFactor', 'VectorDisplacementColor',
     'VectorDisplacementFactor', 'SpecularColor', 'SpecularFactor', 'Shininess',
     'ShininessExponent', 'ReflectionColor', 'ReflectionFactor', 'Metallic',
-    'Roughness', 'AlphaMode', 'AlphaCutoff', 'TintsTexture', 'ShaderName',
+    'Roughness', 'AlphaMode', 'AlphaCutoff', 'Transmission', 'TintsTexture',
+    'ShaderName',
   ]);
 
   /**
@@ -20794,6 +20850,10 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
       coat: look.coat,
       coatRoughness: look.coatRoughness,
       opacity: look.opacity,
+      /* And how much of the light goes through rather than off it, which is
+       * what a sheet of glass is. Read but never edited, like the blend mode
+       * beside it: it is carried so an export can put it back. */
+      transmission: look.transmission,
       // Whatever the file says it is: a .blend and a glTF state a metalness
       // outright, and so does an FBX written from a Physical Material or a
       // standardSurface. A plain Phong material states none, and is a
@@ -20817,6 +20877,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
         emissive: look.emissive.slice(),
         roughness: look.roughness,
         opacity: look.opacity,
+        transmission: look.transmission,
         metallic: look.metallic,
         alphaMode: look.alphaMode,
         alphaCutoff: look.alphaCutoff,

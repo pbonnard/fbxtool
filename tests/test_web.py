@@ -3709,6 +3709,36 @@ def test_transparency_is_drawn(built, tmp_path):
 
 @needs_clang
 @needs_node
+def test_what_a_sheet_of_glass_says_survives_being_written_again(built, tmp_path):
+    """glTF states transparency in two places that mean different things.
+
+    The alpha of the base colour says how much of the surface is there at all;
+    the transmission extension says how much of the light goes through the part
+    that is.  A windscreen out of Sketchfab states both — a quarter alpha under
+    full transmission — and folded into one number neither survives: the export
+    then carries an alpha of nought with no extension beside it, which is a
+    sheet that is not there at all.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    import fbxbuild as fb
+
+    sheet = tmp_path / "glass.glb"
+    sheet.write_bytes(fb.build_glb(glass=True))
+    result = _run(["node", str(WEB / "test" / "glass.js"), str(sheet)],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}" + chr(10) + f"{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_page_renders_in_a_browser(built):
     """Load the page in Chromium, feed it files, and confirm pixels were drawn."""
     try:

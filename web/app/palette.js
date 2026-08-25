@@ -163,6 +163,11 @@ const FbxPalette = (function () {
         ? set.roughness : file.roughness;
       const opacity = set && typeof set.opacity === 'number' ? set.opacity : null;
       entry.opacity = opacity === null ? file.opacity : opacity;
+      /* What the surface lets through, which nothing here edits — the slider
+       * beside it sets how much of the surface is there, which is the other
+       * question. Set by hand it is an answer about transparency and stands on
+       * its own, the same way the blend mode below does. */
+      entry.transmission = opacity === null ? (file.transmission || 0) : 0;
 
       /* How the file asked to be blended stands until the opacity is actually
        * edited — an opacity factor is not the only place transparency lives,

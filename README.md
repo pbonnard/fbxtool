@@ -117,6 +117,7 @@ everywhere.
 - Metallic-roughness mapped to material properties; V flipped on the way in and out.
 - Extensions read: `KHR_materials_specular`, `KHR_materials_ior`, `KHR_materials_transmission`, `KHR_materials_pbrSpecularGlossiness`, `KHR_draco_mesh_compression`, `KHR_texture_basisu`.
 - `EmissiveColor`, `AlphaMode` and `AlphaCutoff` read.
+- Transparency kept as the two statements it is: an alpha for how much of the surface is there, `KHR_materials_transmission` for how much of the light goes through what is. Multiplied only where something is drawn, and written back apart — a windscreen stating a quarter alpha under full transmission goes out stating both, rather than as a sheet at alpha nought.
 - Every map becomes its own `Texture` record under the FBX property name for its slot, with the sampler's wrap modes.
 
 ### Blender `.blend`

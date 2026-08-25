@@ -372,16 +372,44 @@ def test_an_index_of_refraction_sets_what_a_dielectric_reflects():
     assert props["SpecularColor"] == pytest.approx([(0.8 / 2.8) ** 2] * 3)
 
 
-def test_what_a_material_lets_through_counts_against_its_opacity():
+def test_what_a_material_lets_through_is_kept_beside_its_opacity():
     """Glass is written as transmission over a material that is not blended at
-    all, so a reader that looks only at alpha draws it solid."""
+    all, so a reader that looks only at alpha draws it solid.
+
+    The two are kept apart rather than folded together because they answer
+    different questions — how much of the surface is there, and how much of the
+    light goes through the part that is — and a file stating both has to get
+    both back when it is written again.  Multiplied, they are what the surface
+    hides, which is all a renderer wants and all an FBX has room for.
+    """
     document = json.loads(fb.build_gltf()[0])
     document["materials"][0]["alphaMode"] = "OPAQUE"
     document["materials"][0]["extensions"] = {
         "KHR_materials_transmission": {"transmissionFactor": 0.9},
     }
     props = _material_props(parse_gltf(json.dumps(document).encode()))
-    assert props["Opacity"] == pytest.approx([0.1])
+    # Not blended, so the whole of the surface is there; nine tenths of the
+    # light goes through it all the same.
+    assert props["Opacity"] == pytest.approx([1.0])
+    assert props["Transmission"] == pytest.approx([0.9])
+
+    # And a windscreen stating both, which is what a Sketchfab car writes: a
+    # quarter alpha under full transmission, and neither survives being folded
+    # into the other.
+    document["materials"][0]["alphaMode"] = "BLEND"
+    document["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = [0, 0, 0, 0.25]
+    document["materials"][0]["extensions"] = {
+        "KHR_materials_transmission": {"transmissionFactor": 1.0},
+    }
+    props = _material_props(parse_gltf(json.dumps(document).encode()))
+    assert props["Opacity"] == pytest.approx([0.25])
+    assert props["Transmission"] == pytest.approx([1.0])
+
+    # A material with no extension states no transmission at all, and carries
+    # no property saying so.
+    document["materials"][0].pop("extensions")
+    props = _material_props(parse_gltf(json.dumps(document).encode()))
+    assert "Transmission" not in props
 
 
 def test_a_factor_a_file_leaves_out_is_the_one_the_spec_names():

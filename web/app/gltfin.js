@@ -453,12 +453,18 @@ const FbxGltfIn = (function () {
         if (tinted[3] !== undefined) base[3] = tinted[3];
       }
 
-      // Glass is written as transmission over an opaque material, so what the
-      // file lets through counts against its opacity as much as its alpha.
-      const transmission = (extensions.KHR_materials_transmission || {}).transmissionFactor;
-      const alpha = material.alphaMode === 'BLEND' && base[3] !== undefined ? base[3] : 1;
-      const opacity = Math.min(alpha,
-        typeof transmission === 'number' ? 1 - transmission : 1);
+      /* Glass is written as transmission over an opaque material, and the two
+       * are not the same statement: an alpha says how much of the surface is
+       * there at all, a transmission how much of the light goes through the
+       * part that is. Folded into one number here, both are lost — a Honda
+       * Civic's windscreen states a quarter alpha and full transmission and
+       * came back stating neither, so it went out again as a sheet at alpha
+       * nought, invisible, with nothing left to say why. They are carried
+       * apart and put together only where something has to be drawn. */
+      const through = (extensions.KHR_materials_transmission || {}).transmissionFactor;
+      const transmission = typeof through === 'number'
+        ? Math.min(Math.max(through, 0), 1) : 0;
+      const opacity = material.alphaMode === 'BLEND' && base[3] !== undefined ? base[3] : 1;
 
       // What the surface gives off on its own, and how the file asked to be
       // blended. Neither is edited here; both are lost if they are not read.
@@ -489,6 +495,7 @@ const FbxGltfIn = (function () {
       if (material.alphaCutoff !== undefined) {
         props.push(p70('AlphaCutoff', 'Number', D(material.alphaCutoff)));
       }
+      if (transmission > 0) props.push(p70('Transmission', 'Number', D(transmission)));
       /* And whatever the writer put under `extras`, which is where a material
        * richer than glTF describes keeps the rest of itself.
        *

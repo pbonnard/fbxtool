@@ -237,7 +237,15 @@ const FbxOut = (function () {
        * power, which is what every reader here turns back into a roughness. */
       p70('ShininessExponent', 'Number',
         D(Math.max(2 / Math.max(roughness ** 4, 1e-6) - 2, 0))),
-      p70('Opacity', 'Number', D(typeof entry.opacity === 'number' ? entry.opacity : 1)),
+      /* FBX has one field for how much of what is behind a surface it hides,
+       * and no way to say which half of that is the surface not being there
+       * and which is the light going through it. So the two are multiplied
+       * back into the one number this format has: a windscreen at a quarter
+       * alpha and full transmission is a sheet you see through. */
+      p70('Opacity', 'Number',
+        D((typeof entry.opacity === 'number' ? entry.opacity : 1)
+          * (1 - (typeof entry.transmission === 'number'
+            ? Math.min(Math.max(entry.transmission, 0), 1) : 0)))),
     ];
     const emissive = entry.emissive || [0, 0, 0];
     if (emissive.some((c) => c > 0)) {
