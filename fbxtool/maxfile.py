@@ -528,24 +528,69 @@ class _Mesh:
         self.groups: list[int] = []
 
 
+#: A vertex whose flag word carries this holds no position.  It is a run of
+#: slots nobody filled — the flag word and a length, eight bytes and no point —
+#: left behind where a modelling step deleted vertices from the middle of the
+#: array.
+_VERTEX_EMPTY = 0x02
+
+
 def _read_points(data: bytes, start: int, end: int, stride: int) -> list[float]:
     """``uint32 count``, then that many points.
 
     A vertex is sixteen bytes — a flag word, then x, y and z — while a map
     coordinate is the three floats alone.  The stride is the whole difference
     between the two, and reading one as the other gets a count it cannot have.
+
+    The count is of *slots*, though, and not of points: a vertex array can
+    carry runs of empty ones, and a face names a slot, so a run has to be
+    counted through rather than read past.  Taken as points the array runs out
+    early and the part is thrown away — which is what took both front brake
+    discs off a BMW, whose two discs are the two meshes in the car with a
+    deleted vertex anywhere in them.  Ninety-six of that disc's 6,973 slots are
+    empty, and no face names one of them.
     """
     if end - start < 4:
         return []
     count = struct.unpack_from("<I", data, start)[0]
-    if count > (end - start - 4) // stride:
-        raise ParseError(f"a point array claims {count} points it has not got")
-    lead = stride - 12
-    out: list[float] = []
-    at = start + 4 + lead
-    for _ in range(count):
-        out.extend(struct.unpack_from("<3f", data, at))
-        at += stride
+    if stride != 16:
+        if count > (end - start - 4) // stride:
+            raise ParseError(f"a point array claims {count} points it has not got")
+        out: list[float] = []
+        at = start + 4
+        for _ in range(count):
+            out.extend(struct.unpack_from("<3f", data, at))
+            at += stride
+        return out
+
+    out = []
+    at = start + 4
+    filled = 0
+    while filled < count:
+        if at + 8 > end:
+            raise ParseError(f"a point array claims {count} points it has not got")
+        flags = struct.unpack_from("<I", data, at)[0]
+        if flags & _VERTEX_EMPTY:
+            run = struct.unpack_from("<I", data, at + 4)[0]
+            if not 1 <= run <= count - filled:
+                raise ParseError(f"a run of {run} empty vertex slots at byte {at}")
+            # Held rather than dropped, so that every slot after the run keeps
+            # the number the faces were written with.  Nothing draws them: the
+            # last point stands in, which leaves the part the size it is.
+            out.extend((out[-3:] or [0.0, 0.0, 0.0]) * run)
+            filled += run
+            at += 8
+            continue
+        if at + 16 > end:
+            raise ParseError(f"a point array claims {count} points it has not got")
+        out.extend(struct.unpack_from("<3f", data, at + 4))
+        filled += 1
+        at += 16
+    # A vertex array is its slots and nothing else.  Reading one that does not
+    # end where it ran out is reading a flag word that was never one, and the
+    # points after it are somebody else's bytes.
+    if at != end:
+        raise ParseError(f"a point array of {count} points ends {end - at} bytes early")
     return out
 
 
@@ -712,10 +757,18 @@ def _read_mesh(data: bytes, start: int, end: int) -> _Mesh | None:
 
     # The first map channel is the texture coordinates; the rest are data the
     # scene carries per corner and nothing here can draw.
+    #
+    # A map vertex is a *point* — three floats, u, v and w — and a texture
+    # coordinate is the first two of them.  The third is why a BMW's bonnet
+    # badge came out shattered: written whole into a layer that is read two
+    # floats to the coordinate, every index past the first lands a third of a
+    # point further along than it should, and the picture is dealt out over
+    # the face in pieces.
     for points, faces in channels:
         if not points or not faces:
             continue
-        mesh.uvs = points
+        mesh.uvs = [value for at in range(0, len(points), 3)
+                    for value in points[at:at + 2]]
         for corners in faces:
             mesh.face_uvs.extend(corners)
         break

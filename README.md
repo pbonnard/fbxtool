@@ -131,6 +131,8 @@ everywhere.
 
 - Microsoft compound file container; per-stream gzip (2022+) undone; files truncated mid-sector read to the end.
 - Geometry: **Editable Poly** (`0x0100` vertices, `0x011a` n-gon faces, `0x0128`/`0x012b` UVs) and **Editable Mesh** (`0x0914`, `0x0912`, `0x2394`/`0x2396`).
+- A vertex array is counted in *slots*, not points: a flag word carrying `0x02` is a run of slots nobody filled, left where a vertex was deleted, and the faces after it name the numbers the run leaves behind.
+- A map vertex is a point — `u`, `v` and `w` — and the texture coordinate is the first two of them.
 - Node names, class table, plugins, parent links (`0x0960`), Dummy helpers.
 - Placement from Position/Rotation/Scale controllers down to per-axis float controllers, plus the node-to-mesh offset.
 - Smoothing groups (full 32-bit word) and material ids read as separate fields.

@@ -1778,6 +1778,7 @@ def build_max(*, name: str = "cube001", with_uvs: bool = True,
               param_chunk: int = 0x100E, assets_version: int = 3,
               glossiness: float = MAX_GLOSSINESS,
               symmetry: "tuple[int, float] | None" = None,
+              empty_slots: int = 0,
               under_a_dummy: "tuple[float, float, float] | None" = None) -> bytes:
     """A .max holding one cube under one node.
 
@@ -1865,15 +1866,23 @@ def build_max(*, name: str = "cube001", with_uvs: bool = True,
             mesh += _max_chunk(0x2394, uvs) + _max_chunk(0x2396, uv_faces)
         class_name = "Editable Mesh"
     else:
-        verts = struct.pack("<I", len(points))
-        for x, y, z in points:
+        # `empty_slots` puts a run of slots nobody filled after the first
+        # vertex, the way 3ds Max leaves one where a vertex was deleted from
+        # the middle of the array: the flag word carries 0x02, a length
+        # follows, and no point does. The count is of slots, so the faces
+        # after the run are written the numbers they end up with.
+        verts = struct.pack("<I", len(points) + empty_slots)
+        for at, (x, y, z) in enumerate(points):
             verts += struct.pack("<I3f", 0, x, y, z)
+            if at == 0 and empty_slots:
+                verts += struct.pack("<2I", 0x02, empty_slots)
         # Each side of the cube in a group of its own, so every edge between
         # them is hard — which is what a cube's edges are.
-        faces = struct.pack("<I", len(quads)) + b"".join(
+        shifted = [[c + empty_slots if c else c for c in q] for q in quads]
+        faces = struct.pack("<I", len(shifted)) + b"".join(
             _max_face(q, material=(materials[i] if materials else 0),
                       groups=(groups[i] if groups else 0))
-            for i, q in enumerate(quads))
+            for i, q in enumerate(shifted))
         # Edges are counted but not needed; a plausible count keeps the report
         # true.
         edges = struct.pack("<I", 12) + b"\x00" * (12 * 12)

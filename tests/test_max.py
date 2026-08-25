@@ -67,7 +67,10 @@ def test_the_map_channel_becomes_uvs():
     layer = _geometry(doc)[0].get("LayerElementUV")
     assert layer is not None
     assert layer.get("MappingInformationType").props[0].value == "ByPolygonVertex"
-    assert len(layer.get("UV").props[0].value) == 12          # four points
+    # A map vertex is a point — u, v and w — and a texture coordinate is the
+    # first two of them.  Written whole, the layer is read a third of a point
+    # out from the second coordinate on and the picture comes off in pieces.
+    assert layer.get("UV").props[0].value == [0, 0, 1, 0, 1, 1, 0, 1]
     assert len(layer.get("UVIndex").props[0].value) == 24     # one per corner
 
     plain = parse_max(fb.build_max(with_uvs=False), load_arrays=True)
@@ -1031,3 +1034,44 @@ def test_the_older_asset_table_names_its_files_by_path_alone():
     # With nothing to call it by, the last step of the path is its name.
     assert [a["name"] for a in assets] == ["paint.jpg"]
     assert doc.extra["textures"] == ["paint.jpg"]
+
+
+def test_a_run_of_empty_vertex_slots_is_counted_through():
+    """A vertex array's count is of slots, and a slot need hold no point.
+
+    3ds Max leaves a run behind where a vertex was deleted from the middle of
+    the array — the flag word, a length, and no point after it — and a face
+    still names a slot.  Read as points the array runs out early and the whole
+    part is thrown away: it is what took both front brake discs off a BMW.
+    """
+    doc = parse_max(fb.build_max(empty_slots=3), load_arrays=True)
+    assert doc.warnings == []
+    geometry = _geometry(doc)[0]
+    vertices = geometry.get("Vertices").props[0].value
+    assert len(vertices) == 11 * 3                  # eight corners and three gaps
+
+    # The corners are where they were, at the numbers the faces name.
+    polygons = geometry.get("PolygonVertexIndex").props[0].value
+    named = sorted({~v if v < 0 else v for v in polygons})
+    assert named == [0] + list(range(4, 11))
+    corners = {tuple(vertices[v * 3:v * 3 + 3]) for v in named}
+    assert len(corners) == 8
+
+    # And the run holds no corner of its own: it stands where the last point
+    # stood, so nothing is drawn there and the part keeps its size.
+    assert vertices[3:12] == vertices[0:3] * 3
+
+
+def test_a_vertex_array_that_ends_early_is_refused():
+    """A run is read for its length as much as its meaning.
+
+    Take a flag word for one that is not, and every point after it is somebody
+    else's bytes — so an array that does not end where it ran out is refused
+    rather than drawn.
+    """
+    data = bytearray(fb.build_max(empty_slots=3))
+    # Say there are more slots than the array can account for.
+    at = data.index(struct.pack("<I3f", 0, -1.0, -1.0, -1.0)) - 4
+    data[at:at + 4] = struct.pack("<I", 40)
+    doc = parse_max(bytes(data), load_arrays=True)
+    assert any("point array" in w for w in doc.warnings)

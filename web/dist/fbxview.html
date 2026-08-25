@@ -4631,19 +4631,76 @@ const FbxMax = (function () {
   /* ----------------------------------------------------------------- mesh */
 
   /** `uint32 count`, then that many points of `stride` bytes ending in x,y,z. */
+  /* A vertex whose flag word carries this holds no position. It is a run of
+   * slots nobody filled — the flag word and a length, eight bytes and no
+   * point — left behind where a modelling step deleted vertices from the
+   * middle of the array. */
+  const VERTEX_EMPTY = 0x02;
+
+  /**
+   * `uint32 count`, then that many points.
+   *
+   * The count is of *slots* and not of points: a vertex array can carry runs
+   * of empty ones, and a face names a slot, so a run has to be counted through
+   * rather than read past. Taken as points the array runs out early and the
+   * part is thrown away — which is what took both front brake discs off a BMW.
+   */
   function readPoints(view, start, end, stride) {
     if (end - start < 4) return [];
     const count = view.getUint32(start, true);
-    if (count > Math.floor((end - start - 4) / stride)) {
-      throw new Error(`a point array claims ${count} points it has not got`);
+    if (stride !== 16) {
+      if (count > Math.floor((end - start - 4) / stride)) {
+        throw new Error(`a point array claims ${count} points it has not got`);
+      }
+      const flat = new Float64Array(count * 3);
+      let where = start + 4;
+      for (let i = 0; i < count; i++) {
+        flat[i * 3] = view.getFloat32(where, true);
+        flat[i * 3 + 1] = view.getFloat32(where + 4, true);
+        flat[i * 3 + 2] = view.getFloat32(where + 8, true);
+        where += stride;
+      }
+      return flat;
     }
+
     const out = new Float64Array(count * 3);
-    let at = start + 4 + (stride - 12);
-    for (let i = 0; i < count; i++) {
-      out[i * 3] = view.getFloat32(at, true);
-      out[i * 3 + 1] = view.getFloat32(at + 4, true);
-      out[i * 3 + 2] = view.getFloat32(at + 8, true);
-      at += stride;
+    let at = start + 4;
+    let filled = 0;
+    while (filled < count) {
+      if (at + 8 > end) {
+        throw new Error(`a point array claims ${count} points it has not got`);
+      }
+      const flags = view.getUint32(at, true);
+      if (flags & VERTEX_EMPTY) {
+        const run = view.getUint32(at + 4, true);
+        if (run < 1 || run > count - filled) {
+          throw new Error(`a run of ${run} empty vertex slots`);
+        }
+        // Held rather than dropped, so that every slot after the run keeps the
+        // number the faces were written with. Nothing draws them: the last
+        // point stands in, which leaves the part the size it is.
+        for (let k = 0; k < run; k++, filled++) {
+          out[filled * 3] = filled ? out[(filled - 1) * 3] : 0;
+          out[filled * 3 + 1] = filled ? out[(filled - 1) * 3 + 1] : 0;
+          out[filled * 3 + 2] = filled ? out[(filled - 1) * 3 + 2] : 0;
+        }
+        at += 8;
+        continue;
+      }
+      if (at + 16 > end) {
+        throw new Error(`a point array claims ${count} points it has not got`);
+      }
+      out[filled * 3] = view.getFloat32(at + 4, true);
+      out[filled * 3 + 1] = view.getFloat32(at + 8, true);
+      out[filled * 3 + 2] = view.getFloat32(at + 12, true);
+      filled += 1;
+      at += 16;
+    }
+    /* A vertex array is its slots and nothing else. Reading one that does not
+     * end where it ran out is reading a flag word that was never one, and the
+     * points after it are somebody else's bytes. */
+    if (at !== end) {
+      throw new Error(`a point array of ${count} points ends ${end - at} bytes early`);
     }
     return out;
   }
@@ -4709,6 +4766,25 @@ const FbxMax = (function () {
       faces += 1;
     }
     return { polygons, materials, groups, faces };
+  }
+
+  /**
+   * A map channel's points as texture coordinates.
+   *
+   * A map vertex is a *point* — three floats, u, v and w — and a texture
+   * coordinate is the first two of them. The third is why a BMW's bonnet badge
+   * came out shattered: written whole into a layer that is read two floats to
+   * the coordinate, every index past the first lands a third of a point
+   * further along than it should, and the picture is dealt out over the face
+   * in pieces.
+   */
+  function mapCoordinates(points) {
+    const out = new Float64Array((points.length / 3) * 2);
+    for (let i = 0; i * 3 < points.length; i++) {
+      out[i * 2] = points[i * 3];
+      out[i * 2 + 1] = points[i * 3 + 1];
+    }
+    return out;
   }
 
   function readMapFaces(view, start, end) {
@@ -4783,7 +4859,7 @@ const FbxMax = (function () {
         faces = read.faces;
       } else if (id === MAP_VERTS) pending = readPoints(view, body, tail, 12);
       else if (id === MAP_FACES && !uvs && pending && pending.length) {
-        uvs = pending;
+        uvs = mapCoordinates(pending);
         faceUvs = readMapFaces(view, body, tail);
         pending = null;
       } else if (id === TRI_VERTS && !positions) {
@@ -4802,7 +4878,7 @@ const FbxMax = (function () {
         faces = triangles.length;
       } else if (id === TRI_MAP_VERTS) pending = readPoints(view, body, tail, 12);
       else if (id === TRI_MAP_FACES && !uvs && pending && pending.length) {
-        uvs = pending;
+        uvs = mapCoordinates(pending);
         faceUvs = readIndexTriples(view, body, tail);
         pending = null;
       }

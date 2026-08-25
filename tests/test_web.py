@@ -2823,10 +2823,15 @@ def test_the_two_max_readers_agree(built, tmp_path, shader):
      "layered_coat": (0.0, 0.0, 0.0)},
     {"shader": "CoronaMtl", "material_class": "CoronaMtl",
      "layered_coat": (1.0, 1.0, 1.0)},
+    # A run of vertex slots nobody filled, which the count includes and
+    # the faces after it are numbered past.  Both readers walk the array
+    # record by record to find them, and a step out of line here would
+    # put every point after the run somewhere else.
+    {"empty_slots": 3},
 ], ids=["hierarchy", "slots", "max2012", "vray-maps", "corona-maps", "blend-slot",
         "glossiness", "symmetry", "dummy", "colour-map", "clear-coat",
         "corona-ior", "reflect-colour", "reflect-falloff",
-        "layered-edge-coat", "layered-full-coat"])
+        "layered-edge-coat", "layered-full-coat", "empty-slots"])
 def test_the_two_max_readers_agree_on_what_a_car_needs(built, tmp_path, scene):
     """The same cross-check over the shapes a real car scene turns out to use.
 
