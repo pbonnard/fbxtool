@@ -1963,6 +1963,7 @@
     return {
       name,
       uid: null,
+      mapKey: mapKeyOf(null, name),
       colour: colour.slice(),
       specular: [0.04, 0.04, 0.04],
       roughness: 0.4,
@@ -3477,28 +3478,31 @@
           ? { bytes: encoded.bytes, mimeType: 'image/png', hasAlpha: false } : null;
       });
 
-    /* Which material writes which name, decided here and in order.
+    /* Which material's pictures are read, decided here and in order.
      *
-     * A name is what everything downstream finds a panel by, and two materials
-     * may carry one: the first to state a picture is the one that writes it,
-     * which is what reading the list in order came to before this read several
-     * at a time. Settled before any of the work starts, so the file does not
-     * depend on which picture finished decoding first. */
+     * Once per material and not once per name. A palette holds an entry per
+     * part, so the same material arrives many times over and its pictures are
+     * worth reading once — but two materials that merely share a name are two
+     * materials, and filing their pictures together gives whichever spoke
+     * first the say over the paint of every panel called what it is called.
+     * Settled before any of the work starts, so the file does not depend on
+     * which picture finished decoding first. */
     const spoken = new Set();
     const mapped = new Set();
     const work = [];
     for (const entry of palette) {
+      const known = entry.mapKey || `name:${entry.name}`;
       // An image left out of the palette is left out of the file: that is what
       // dropping it was for.
       const writes = !!(entry.texture && wanted(entry, 'baseColor')
-        && !spoken.has(entry.name));
-      if (writes) spoken.add(entry.name);
-      const maps = !!(entry.textures && !mapped.has(entry.name));
-      if (maps) mapped.add(entry.name);
-      if (writes || maps) work.push({ entry, writes, maps });
+        && !spoken.has(known));
+      if (writes) spoken.add(known);
+      const maps = !!(entry.textures && !mapped.has(known));
+      if (maps) mapped.add(known);
+      if (writes || maps) work.push({ entry, known, writes, maps });
     }
 
-    async function forMaterial({ entry, writes, maps }) {
+    async function forMaterial({ entry, known, writes, maps }) {
       /* Whether this material's grain is going into its picture. Neither glTF
        * nor FBX has a slot to tile a second map by, so baked in is the only
        * way it travels — and left out entirely a car's leather, carpet and
@@ -3508,7 +3512,7 @@
         && wanted(entry, 'detail') && wanted(entry, 'baseColor'));
       if (writes) {
         const image = bakes ? await grainedFor(entry, grain) : await bytesFor(entry.texture);
-        if (image) images.set(entry.name, withWrap(image, entry.texture));
+        if (image) images.set(known, withWrap(image, entry.texture));
       }
       if (maps) {
         const written = [];
@@ -3526,7 +3530,7 @@
             ? await normalsFor(request) : await bytesFor(request);
           if (image) written.push({ slot, ...withWrap(image, request) });
         }
-        if (written.length) textures.set(entry.name, written);
+        if (written.length) textures.set(known, written);
       }
     }
 
@@ -3870,11 +3874,12 @@
     const out = [];
     const seen = new Set();
     for (const entry of currentPalette) {
-      if (seen.has(entry.name)) continue;
-      seen.add(entry.name);
+      const known = entry.mapKey || `name:${entry.name}`;
+      if (seen.has(known)) continue;
+      seen.add(known);
       const written = new Set([
-        ...(images.has(entry.name) ? ['baseColor'] : []),
-        ...(textures.get(entry.name) || []).map((map) => map.slot),
+        ...(images.has(known) ? ['baseColor'] : []),
+        ...(textures.get(known) || []).map((map) => map.slot),
       ]);
       const declared = [
         ...(entry.texture ? ['baseColor'] : []),
@@ -4328,6 +4333,18 @@
   }
 
   /** One palette entry: how a material shades, and the image it wears. */
+  /**
+   * What tells one material from another, for everything filed per material.
+   *
+   * The file's own id where there is one, and the name only for a material
+   * added here, which has no id and is unique by name anyway. Not the name
+   * alone: a 3ds Max scene can file every material in a car under the car's
+   * own name, and a name taken for an identity then makes one material of a
+   * paint, a leather and a chrome — or, once they are written apart, hands all
+   * three the first one's pictures.
+   */
+  const mapKeyOf = (uid, name) => (uid == null ? `name:${name}` : `uid:${uid}`);
+
   function materialEntry(material, analysis, index) {
     const info = analysis || currentAnalysis;
     const resolve = (index || objectIndex).resolve;
@@ -4340,6 +4357,8 @@
     return {
       name: material.displayName,
       uid: material.uid,
+      // What the pictures it wears are filed under, which its name cannot be.
+      mapKey: mapKeyOf(material.uid, material.displayName),
       // Values are linear, which is what the shader works in.
       colour: look.colour,
       specular: look.specular,

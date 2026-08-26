@@ -391,19 +391,20 @@ const FbxOut = (function () {
     const materialUid = new Map();
     const pictureFor = textures(make);
     const worn = new Set();
-    /* What tells one material from another. The file's own id where there is
-     * one, and the name only for a material added here, which has no id and is
-     * unique by name anyway.
+    /* What tells one material from another, and what its pictures are filed
+     * under: the key the caller gave it, and its name only where there is
+     * none.
      *
      * Not the name alone, which was the whole of it and is not an identity: a
      * 3ds Max scene can file every material in a car under the car's own name
      * — a Corona paint, its leathers and its chrome all called the same thing
      * and differing only in what they look like — and folding those together
-     * writes the whole car in one colour. Two materials the file does keep
-     * apart are written apart, even where they would come out the same; a
-     * record more than is strictly needed costs a few hundred bytes, and the
-     * other way costs the car its paint. */
-    const identityOf = (entry) => (entry.uid == null ? `name:${entry.name}` : `uid:${entry.uid}`);
+     * writes the whole car in one colour and hands every panel of it the first
+     * material's pictures, grain and all. Two materials the file keeps apart
+     * are written apart, even where they would come out the same: a record
+     * more than is strictly needed costs a few hundred bytes, and the other
+     * way costs the car its paint. */
+    const identityOf = (entry) => entry.mapKey || entry.name;
     const materialFor = (entry) => {
       const known = identityOf(entry);
       if (materialUid.has(known)) return materialUid.get(known);
@@ -411,9 +412,11 @@ const FbxOut = (function () {
       materialUid.set(known, uid);
       // And the maps it wears, hung off it by the property each one drives.
       const wearing = [];
-      const base = images.get(entry.name);
+      // Filed under the same identity the record is, and for the same reason:
+      // a name shared by two materials is not a claim on one another's maps.
+      const base = images.get(known);
       if (base) wearing.push({ slot: 'baseColor', image: base });
-      for (const map of extraTextures.get(entry.name) || []) {
+      for (const map of extraTextures.get(known) || []) {
         wearing.push({ slot: map.slot, image: map });
       }
       const seen = new Set();

@@ -1121,6 +1121,76 @@ const oneColour = documentOf(sameName([[1, 0, 0], [1, 0, 0]]));
 check('but two that are the same in every way are still written once',
   oneColour.materials.length === 1, `${oneColour.materials.length} written`);
 
+/* And the pictures they wear are theirs too. The caller files a material's
+ * maps under a key of its own rather than under its name, for the same reason:
+ * filed by name, the first material to state a picture states it for every
+ * material called what it is called — so a car's body comes out wearing the
+ * carpet's grain, bumps and all. */
+const twoPictures = documentOf(FbxGltf.build({
+  name: 'square',
+  meshes: [{
+    name: 'square',
+    mesh: {
+      triangleCount: 2,
+      hasUv: true,
+      positions: square.positions,
+      normals: square.normals,
+      uvs: square.uvs,
+      materials: new Float32Array([0, 0, 0, 1, 1, 1]),
+    },
+    palette: [
+      {
+        name: 'Mercedes_Benz_190SL+', mapKey: 'uid:1001', group: 0,
+        colour: [1, 1, 1], specular: [0.04, 0.04, 0.04], roughness: 0.5, opacity: 1,
+      },
+      {
+        name: 'Mercedes_Benz_190SL+', mapKey: 'uid:1006', group: 1,
+        colour: [1, 1, 1], specular: [0.04, 0.04, 0.04], roughness: 0.5, opacity: 1,
+      },
+    ],
+  }],
+  nodes: [{ name: 'only', matrix: null, mesh: 0, children: [] }],
+  // Only the carpet has a picture; the paint beside it has none.
+  images: new Map([
+    ['uid:1001', { bytes: png(7), mimeType: 'image/png', hasAlpha: false }],
+  ]),
+  textures: new Map([
+    ['uid:1001', [{ slot: 'normal', bytes: png(8), mimeType: 'image/png' }]],
+  ]),
+}));
+check('a material wears the pictures filed under its own key',
+  twoPictures.materials.length === 2
+  && twoPictures.materials[0].pbrMetallicRoughness.baseColorTexture !== undefined
+  && twoPictures.materials[0].normalTexture !== undefined,
+  `${twoPictures.materials.length} material(s)`);
+check('and the one beside it, of the same name, wears none of them',
+  twoPictures.materials[1].pbrMetallicRoughness.baseColorTexture === undefined
+  && twoPictures.materials[1].normalTexture === undefined,
+  JSON.stringify(twoPictures.materials[1].pbrMetallicRoughness));
+check('with only the pictures that were asked for written',
+  twoPictures.images.length === 2, `${twoPictures.images.length} image(s)`);
+check('a palette with no keys of its own still goes by name', (() => {
+  // Every entry the page did not build — a test, an older assignment — falls
+  // back to the name, which is what it always was.
+  const made = documentOf(FbxGltf.build({
+    name: 'square',
+    meshes: [{
+      name: 'square',
+      mesh: {
+        triangleCount: 2, hasUv: true,
+        positions: square.positions, normals: square.normals, uvs: square.uvs,
+        materials: new Float32Array([0, 0, 0, 0, 0, 0]),
+      },
+      palette: [{ name: 'painted', group: 0, colour: [1, 1, 1],
+        specular: [0.04, 0.04, 0.04], roughness: 0.5, opacity: 1 }],
+    }],
+    nodes: [{ name: 'only', matrix: null, mesh: 0, children: [] }],
+    images: new Map([['painted', { bytes: png(9), mimeType: 'image/png', hasAlpha: false }]]),
+  }));
+  return made.materials[0].pbrMetallicRoughness.baseColorTexture !== undefined;
+})());
+
+
 console.log('\nedits: taking a part apart');
 /* Six triangles making three loose pieces, laid out so that the two ways of
  * splitting disagree — the shells cut it 3/2/1, the materials 3/3:

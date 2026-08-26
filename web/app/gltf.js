@@ -330,9 +330,9 @@ const FbxGltf = (function () {
    * Build a GLB.
    *
    * `meshes` are in their own local space; `nodes` is a tree that places them,
-   * each naming a mesh by index or none. `images` maps a material name to
+   * each naming a mesh by index or none. `images` maps a material key to
    * {bytes, mimeType, wrapS, wrapT, hasAlpha} for its base colour texture, and
-   * `textures` maps a material name to the other maps it wears, each an
+   * `textures` maps a material key to the other maps it wears, each an
    * {slot, bytes, mimeType, wrapS, wrapT} passed through untouched.
    */
   function build(scene) {
@@ -436,25 +436,34 @@ const FbxGltf = (function () {
     const SLOTS = new Set(['normal', 'occlusion', 'emissive', 'metallicRoughness',
       'detailNormal', 'acMaps']);
 
+    /* What a material's pictures are filed under. Its own identity where the
+     * caller gave it one, and its name otherwise — two materials of one name
+     * are two materials, and handing the second the first's pictures puts a
+     * leather's bump on a car's body. The images and textures themselves are
+     * still stored once each: `textureFor` knows them by their bytes, so a map
+     * thirty materials wear is written once whatever it is filed under. */
+    const keyOf = (entry) => entry.mapKey || entry.name;
+
     /** Every map a material wears, written and named by index. */
     const slotsFor = (entry) => {
-      if (slotIndex.has(entry.name)) return slotIndex.get(entry.name);
+      const known = keyOf(entry);
+      if (slotIndex.has(known)) return slotIndex.get(known);
       const at = {};
-      const base = images.get(entry.name);
+      const base = images.get(known);
       if (base) {
         at.baseColor = textureFor(entry.name, base);
         at.baseColorHasAlpha = !!base.hasAlpha;
       }
-      for (const map of extraTextures.get(entry.name) || []) {
+      for (const map of extraTextures.get(known) || []) {
         if (!SLOTS.has(map.slot)) continue;
         at[map.slot] = textureFor(`${entry.name} ${map.slot}`, map);
       }
-      slotIndex.set(entry.name, at);
+      slotIndex.set(known, at);
       return at;
     };
 
-    const wearsTextures = (entry) => images.has(entry.name)
-      || (extraTextures.get(entry.name) || []).length > 0;
+    const wearsTextures = (entry) => images.has(keyOf(entry))
+      || (extraTextures.get(keyOf(entry)) || []).length > 0;
 
     const materialFor = (entry, withUv) => {
       // The same material twice only when it is used both with and without

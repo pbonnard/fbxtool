@@ -12080,9 +12080,9 @@ const FbxGltf = (function () {
    * Build a GLB.
    *
    * `meshes` are in their own local space; `nodes` is a tree that places them,
-   * each naming a mesh by index or none. `images` maps a material name to
+   * each naming a mesh by index or none. `images` maps a material key to
    * {bytes, mimeType, wrapS, wrapT, hasAlpha} for its base colour texture, and
-   * `textures` maps a material name to the other maps it wears, each an
+   * `textures` maps a material key to the other maps it wears, each an
    * {slot, bytes, mimeType, wrapS, wrapT} passed through untouched.
    */
   function build(scene) {
@@ -12186,25 +12186,34 @@ const FbxGltf = (function () {
     const SLOTS = new Set(['normal', 'occlusion', 'emissive', 'metallicRoughness',
       'detailNormal', 'acMaps']);
 
+    /* What a material's pictures are filed under. Its own identity where the
+     * caller gave it one, and its name otherwise — two materials of one name
+     * are two materials, and handing the second the first's pictures puts a
+     * leather's bump on a car's body. The images and textures themselves are
+     * still stored once each: `textureFor` knows them by their bytes, so a map
+     * thirty materials wear is written once whatever it is filed under. */
+    const keyOf = (entry) => entry.mapKey || entry.name;
+
     /** Every map a material wears, written and named by index. */
     const slotsFor = (entry) => {
-      if (slotIndex.has(entry.name)) return slotIndex.get(entry.name);
+      const known = keyOf(entry);
+      if (slotIndex.has(known)) return slotIndex.get(known);
       const at = {};
-      const base = images.get(entry.name);
+      const base = images.get(known);
       if (base) {
         at.baseColor = textureFor(entry.name, base);
         at.baseColorHasAlpha = !!base.hasAlpha;
       }
-      for (const map of extraTextures.get(entry.name) || []) {
+      for (const map of extraTextures.get(known) || []) {
         if (!SLOTS.has(map.slot)) continue;
         at[map.slot] = textureFor(`${entry.name} ${map.slot}`, map);
       }
-      slotIndex.set(entry.name, at);
+      slotIndex.set(known, at);
       return at;
     };
 
-    const wearsTextures = (entry) => images.has(entry.name)
-      || (extraTextures.get(entry.name) || []).length > 0;
+    const wearsTextures = (entry) => images.has(keyOf(entry))
+      || (extraTextures.get(keyOf(entry)) || []).length > 0;
 
     const materialFor = (entry, withUv) => {
       // The same material twice only when it is used both with and without
@@ -12833,19 +12842,20 @@ const FbxOut = (function () {
     const materialUid = new Map();
     const pictureFor = textures(make);
     const worn = new Set();
-    /* What tells one material from another. The file's own id where there is
-     * one, and the name only for a material added here, which has no id and is
-     * unique by name anyway.
+    /* What tells one material from another, and what its pictures are filed
+     * under: the key the caller gave it, and its name only where there is
+     * none.
      *
      * Not the name alone, which was the whole of it and is not an identity: a
      * 3ds Max scene can file every material in a car under the car's own name
      * — a Corona paint, its leathers and its chrome all called the same thing
      * and differing only in what they look like — and folding those together
-     * writes the whole car in one colour. Two materials the file does keep
-     * apart are written apart, even where they would come out the same; a
-     * record more than is strictly needed costs a few hundred bytes, and the
-     * other way costs the car its paint. */
-    const identityOf = (entry) => (entry.uid == null ? `name:${entry.name}` : `uid:${entry.uid}`);
+     * writes the whole car in one colour and hands every panel of it the first
+     * material's pictures, grain and all. Two materials the file keeps apart
+     * are written apart, even where they would come out the same: a record
+     * more than is strictly needed costs a few hundred bytes, and the other
+     * way costs the car its paint. */
+    const identityOf = (entry) => entry.mapKey || entry.name;
     const materialFor = (entry) => {
       const known = identityOf(entry);
       if (materialUid.has(known)) return materialUid.get(known);
@@ -12853,9 +12863,11 @@ const FbxOut = (function () {
       materialUid.set(known, uid);
       // And the maps it wears, hung off it by the property each one drives.
       const wearing = [];
-      const base = images.get(entry.name);
+      // Filed under the same identity the record is, and for the same reason:
+      // a name shared by two materials is not a claim on one another's maps.
+      const base = images.get(known);
       if (base) wearing.push({ slot: 'baseColor', image: base });
-      for (const map of extraTextures.get(entry.name) || []) {
+      for (const map of extraTextures.get(known) || []) {
         wearing.push({ slot: map.slot, image: map });
       }
       const seen = new Set();
@@ -19207,6 +19219,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     return {
       name,
       uid: null,
+      mapKey: mapKeyOf(null, name),
       colour: colour.slice(),
       specular: [0.04, 0.04, 0.04],
       roughness: 0.4,
@@ -20721,28 +20734,31 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
           ? { bytes: encoded.bytes, mimeType: 'image/png', hasAlpha: false } : null;
       });
 
-    /* Which material writes which name, decided here and in order.
+    /* Which material's pictures are read, decided here and in order.
      *
-     * A name is what everything downstream finds a panel by, and two materials
-     * may carry one: the first to state a picture is the one that writes it,
-     * which is what reading the list in order came to before this read several
-     * at a time. Settled before any of the work starts, so the file does not
-     * depend on which picture finished decoding first. */
+     * Once per material and not once per name. A palette holds an entry per
+     * part, so the same material arrives many times over and its pictures are
+     * worth reading once — but two materials that merely share a name are two
+     * materials, and filing their pictures together gives whichever spoke
+     * first the say over the paint of every panel called what it is called.
+     * Settled before any of the work starts, so the file does not depend on
+     * which picture finished decoding first. */
     const spoken = new Set();
     const mapped = new Set();
     const work = [];
     for (const entry of palette) {
+      const known = entry.mapKey || `name:${entry.name}`;
       // An image left out of the palette is left out of the file: that is what
       // dropping it was for.
       const writes = !!(entry.texture && wanted(entry, 'baseColor')
-        && !spoken.has(entry.name));
-      if (writes) spoken.add(entry.name);
-      const maps = !!(entry.textures && !mapped.has(entry.name));
-      if (maps) mapped.add(entry.name);
-      if (writes || maps) work.push({ entry, writes, maps });
+        && !spoken.has(known));
+      if (writes) spoken.add(known);
+      const maps = !!(entry.textures && !mapped.has(known));
+      if (maps) mapped.add(known);
+      if (writes || maps) work.push({ entry, known, writes, maps });
     }
 
-    async function forMaterial({ entry, writes, maps }) {
+    async function forMaterial({ entry, known, writes, maps }) {
       /* Whether this material's grain is going into its picture. Neither glTF
        * nor FBX has a slot to tile a second map by, so baked in is the only
        * way it travels — and left out entirely a car's leather, carpet and
@@ -20752,7 +20768,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
         && wanted(entry, 'detail') && wanted(entry, 'baseColor'));
       if (writes) {
         const image = bakes ? await grainedFor(entry, grain) : await bytesFor(entry.texture);
-        if (image) images.set(entry.name, withWrap(image, entry.texture));
+        if (image) images.set(known, withWrap(image, entry.texture));
       }
       if (maps) {
         const written = [];
@@ -20770,7 +20786,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
             ? await normalsFor(request) : await bytesFor(request);
           if (image) written.push({ slot, ...withWrap(image, request) });
         }
-        if (written.length) textures.set(entry.name, written);
+        if (written.length) textures.set(known, written);
       }
     }
 
@@ -21114,11 +21130,12 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     const out = [];
     const seen = new Set();
     for (const entry of currentPalette) {
-      if (seen.has(entry.name)) continue;
-      seen.add(entry.name);
+      const known = entry.mapKey || `name:${entry.name}`;
+      if (seen.has(known)) continue;
+      seen.add(known);
       const written = new Set([
-        ...(images.has(entry.name) ? ['baseColor'] : []),
-        ...(textures.get(entry.name) || []).map((map) => map.slot),
+        ...(images.has(known) ? ['baseColor'] : []),
+        ...(textures.get(known) || []).map((map) => map.slot),
       ]);
       const declared = [
         ...(entry.texture ? ['baseColor'] : []),
@@ -21572,6 +21589,18 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
   }
 
   /** One palette entry: how a material shades, and the image it wears. */
+  /**
+   * What tells one material from another, for everything filed per material.
+   *
+   * The file's own id where there is one, and the name only for a material
+   * added here, which has no id and is unique by name anyway. Not the name
+   * alone: a 3ds Max scene can file every material in a car under the car's
+   * own name, and a name taken for an identity then makes one material of a
+   * paint, a leather and a chrome — or, once they are written apart, hands all
+   * three the first one's pictures.
+   */
+  const mapKeyOf = (uid, name) => (uid == null ? `name:${name}` : `uid:${uid}`);
+
   function materialEntry(material, analysis, index) {
     const info = analysis || currentAnalysis;
     const resolve = (index || objectIndex).resolve;
@@ -21584,6 +21613,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     return {
       name: material.displayName,
       uid: material.uid,
+      // What the pictures it wears are filed under, which its name cannot be.
+      mapKey: mapKeyOf(material.uid, material.displayName),
       // Values are linear, which is what the shader works in.
       colour: look.colour,
       specular: look.specular,
