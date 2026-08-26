@@ -164,14 +164,38 @@ const FbxReport = (function () {
       ? 'binary (.glb — JSON and a buffer chunk)' : 'text (.gltf)']);
     pairs.push(['glTF version', e.gltfVersion || 'unknown']);
     pairs.push(['Written by', e.generator || 'unknown']);
+    if (e.copyright) pairs.push(['Copyright', e.copyright]);
     pairs.push(['Meshes', `${number(e.meshes || 0)} `
-      + `(${number(e.primitives || 0)} primitive${e.primitives === 1 ? '' : 's'})`]);
+      + `(${number(e.primitives || 0)} primitive${e.primitives === 1 ? '' : 's'}, `
+      + `${number(e.triangles || 0)} triangles)`]);
+    if (e.dracoPrimitives) {
+      pairs.push(['Compressed', `${number(e.dracoPrimitives)} primitive(s) with Draco`
+        + (e.dracoUnread
+          ? ` — ${number(e.dracoUnread)} of them would not decompress, so that `
+            + 'geometry is missing'
+          : ', decompressed on the way in')]);
+    }
     pairs.push(['Nodes', number(e.nodes || 0)]);
     pairs.push(['Materials', number(e.materials || 0)]);
     pairs.push(['Images', number(e.images || 0)]);
-    pairs.push(['Buffers', number(e.buffers || 0)]);
-    if (e.extensions && e.extensions.length) {
+    pairs.push(['Buffers', `${number(e.buffers || 0)} `
+      + `(${number(e.bufferViews || 0)} views, ${number(e.accessors || 0)} accessors)`]);
+    if ((e.externalBuffers || []).length) {
+      pairs.push(['Read from beside it', e.externalBuffers.slice(0, 4).join(', ')
+        + (e.externalBuffers.length > 4 ? ' …' : '')]);
+    }
+    if ((e.componentTypes || []).length) {
+      pairs.push(['Component types', e.componentTypes.join(', ')]);
+    }
+    for (const [label, key] of [['Animations', 'animations'], ['Skins', 'skins'],
+      ['Cameras', 'cameras']]) {
+      if (e[key]) pairs.push([label, number(e[key])]);
+    }
+    if ((e.extensions || []).length) {
       pairs.push(['Extensions used', e.extensions.join(', ')]);
+    }
+    if ((e.extensionsRequired || []).length) {
+      pairs.push(['Extensions required', e.extensionsRequired.join(', ')]);
     }
   }
 
@@ -353,6 +377,10 @@ const FbxReport = (function () {
         + `${number(edits.removed.reduce((sum, p) => sum + p.triangles, 0))} triangles` : null],
       ['Split', edits.split.length
         ? edits.split.map((s) => `${s.name} into ${s.into}`).join(', ') : null],
+      ['Merged', (edits.merged || []).length
+        ? edits.merged.map((m) => `${m.name} out of ${m.from}`).join(', ') : null],
+      ['Renamed', (edits.renamed || []).length
+        ? edits.renamed.map((r) => `${r.was} → ${r.name}`).join(', ') : null],
       ['Materials changed', edits.assigned
         ? `${number(edits.assigned)} part(s) wear a material the file did not give them` : null],
       ['Materials added', edits.added && edits.added.length

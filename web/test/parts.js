@@ -123,8 +123,10 @@ async function main() {
     await page.evaluate((index) => window.fbxtool.selectPart(index), first);
     const named = await page.evaluate(() => ({
       index: window.fbxtool.selectedPart,
-      shown: document.getElementById('part-info').hidden
-        ? '' : document.getElementById('part-info').textContent,
+      // The name is the field it is renamed in, so it is a value and not text.
+      shown: document.getElementById('part-info').hidden ? ''
+        : `${document.getElementById('part-name').value} · `
+          + document.getElementById('part-detail').textContent,
       viewer: window.fbxtool.viewer.selectedPart,
     }));
     check('the one picked is named on screen',

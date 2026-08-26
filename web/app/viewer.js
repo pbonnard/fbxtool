@@ -369,8 +369,9 @@ ${ENVIRONMENT}
   const OUTLINE_FRAGMENT = `#version 300 es
   precision highp float;
   uniform highp sampler2D uIds;   // one part number a pixel, as the pick pass writes them
+  uniform highp sampler2D uPicked; // one part a texel, non-zero where it is picked
   uniform vec2 uTexel;            // one pixel, in the buffer's own coordinates
-  uniform float uWanted;          // the picked part, as the number written for it
+  uniform float uPartCount;       // how wide that list of parts is
   uniform float uWidth;           // how many pixels out the line reaches
   uniform vec3 uColour;
   out vec4 fragColour;
@@ -383,14 +384,26 @@ ${ENVIRONMENT}
       + floor(said.b + 0.5) * 65536.0;
   }
 
+  /* Whether that part is one of the picked ones. Asked of a list rather than
+   * against a single number, because several can be picked at once — which is
+   * what a merge is asked for over — and the line has to go round the outside
+   * of all of them together, not round each. */
+  bool picked(float part) {
+    if (part < 0.5 || uPartCount < 1.0) return false;
+    float index = part - 1.0;               // the pick pass writes one higher
+    if (index > uPartCount - 1.0) return false;
+    return texture(uPicked, vec2((index + 0.5) / uPartCount, 0.5)).r > 0.5;
+  }
+
   void main() {
     vec2 at = gl_FragCoord.xy * uTexel;
-    // Inside the part is left alone: the line goes round it, not over it.
-    if (abs(partAt(at) - uWanted) < 0.5) discard;
+    // Inside the picked parts is left alone: the line goes round them, not
+    // over them — and not between two of them that touch, either.
+    if (picked(partAt(at))) discard;
     for (float y = -uWidth; y <= uWidth; y += 1.0) {
       for (float x = -uWidth; x <= uWidth; x += 1.0) {
         if (x == 0.0 && y == 0.0) continue;
-        if (abs(partAt(at + vec2(x, y) * uTexel) - uWanted) < 0.5) {
+        if (picked(partAt(at + vec2(x, y) * uTexel))) {
           fragColour = vec4(uColour, 1.0);
           return;
         }
@@ -1527,8 +1540,9 @@ ${SHADOW_LOOKUP}
       this.outlineProgram = this._link(OUTLINE_VERTEX, OUTLINE_FRAGMENT, 'outline');
       this.outlineUniforms = {
         ids: gl.getUniformLocation(this.outlineProgram, 'uIds'),
+        picked: gl.getUniformLocation(this.outlineProgram, 'uPicked'),
         texel: gl.getUniformLocation(this.outlineProgram, 'uTexel'),
-        wanted: gl.getUniformLocation(this.outlineProgram, 'uWanted'),
+        partCount: gl.getUniformLocation(this.outlineProgram, 'uPartCount'),
         width: gl.getUniformLocation(this.outlineProgram, 'uWidth'),
         colour: gl.getUniformLocation(this.outlineProgram, 'uColour'),
       };
@@ -1763,10 +1777,22 @@ ${SHADOW_LOOKUP}
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.bindTexture(gl.TEXTURE_2D, null);
       this.animated = false;
+      /* And one texel per part once more, saying whether it is picked out.
+       * A byte a part rather than a number in a uniform: the outline goes
+       * round a set of parts now, since a merge is asked for over several at
+       * once, and a set is not something a uniform can be handed. */
+      this.pickedTexture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.pickedTexture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, null);
       this.parts = [];
       this.partCount = 0;
       this.explode = 0;
       this.selectedPart = -1;
+      this.selectedParts = [];
       this.pickBuffer = null;
       this.pickTexture = null;
       this.pickDepth = null;
@@ -1848,6 +1874,8 @@ ${SHADOW_LOOKUP}
       this.parts = Array.isArray(parts) ? parts : [];
       this.partCount = this.parts.length;
       this.selectedPart = -1;
+      this.selectedParts = [];
+      this._uploadPicked();
       /* A different set of parts is a different car, or the same one settled
        * again. Either way what was uploaded is one part per texel of a list
        * that no longer exists, so the animation comes off and is put back by
@@ -2500,11 +2528,45 @@ ${SHADOW_LOOKUP}
 
     /** Pick one part out on the model, or -1 for none. */
     setSelectedPart(index) {
-      const next = Number.isInteger(index) && index >= 0 && index < this.partCount
-        ? index : -1;
-      if (next === this.selectedPart) return;
-      this.selectedPart = next;
+      this.setSelectedParts(Number.isInteger(index) && index >= 0 ? [index] : []);
+    }
+
+    /**
+     * Pick several parts out at once, the last of them the one picked.
+     *
+     * The line is drawn round the set rather than round each: two parts that
+     * touch are ringed as one shape, which is what they are about to become.
+     */
+    setSelectedParts(indices) {
+      const seen = new Set();
+      const next = (indices || []).filter((index) => {
+        if (!Number.isInteger(index) || index < 0 || index >= this.partCount) return false;
+        if (seen.has(index)) return false;
+        seen.add(index);
+        return true;
+      });
+      const same = next.length === this.selectedParts.length
+        && next.every((index, at) => index === this.selectedParts[at]);
+      if (same) return;
+      this.selectedParts = next;
+      this.selectedPart = next.length ? next[next.length - 1] : -1;
+      this._uploadPicked();
       this.dirty = true;
+    }
+
+    /** Hand the outline the list of what is picked, a byte a part. */
+    _uploadPicked() {
+      const gl = this.gl;
+      if (!this.partCount) return;
+      const data = new Uint8Array(this.partCount);
+      for (const index of this.selectedParts) data[index] = 255;
+      gl.bindTexture(gl.TEXTURE_2D, this.pickedTexture);
+      // One byte a texel, so the row has no four-byte alignment to keep to.
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, this.partCount, 1, 0,
+        gl.RED, gl.UNSIGNED_BYTE, data);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.bindTexture(gl.TEXTURE_2D, null);
     }
     /** Pick a material group out on the model, or -1 for none. */
     setHighlight(group) {
@@ -3048,7 +3110,7 @@ ${SHADOW_LOOKUP}
      *
      * Two passes and both of them only while something is picked: the part
      * numbers into their own buffer, then one screen's worth of pixels asking
-     * which of them are just outside the picked one. Nothing is drawn at all
+     * which of them are just outside the picked ones. Nothing is drawn at all
      * with nothing selected, which is the ordinary case.
      *
      * The numbers have to be redrawn each frame rather than kept, since
@@ -3058,7 +3120,7 @@ ${SHADOW_LOOKUP}
      */
     _outlineSelected() {
       const gl = this.gl;
-      if (this.selectedPart < 0 || !this.triangleCount || !this.partCount) return;
+      if (!this.selectedParts.length || !this.triangleCount || !this.partCount) return;
       /* The same camera the mouse is picked through, asked for the same way.
        * That is what makes the line sit on the part rather than near it: the
        * numbers and the picture have to be drawn from one view. */
@@ -3080,8 +3142,11 @@ ${SHADOW_LOOKUP}
       gl.uniform2f(this.outlineUniforms.texel,
         1 / this.canvas.width, 1 / this.canvas.height);
       // The pick pass writes a part's number one higher than its index, so
-      // that nought can mean the background.
-      gl.uniform1f(this.outlineUniforms.wanted, this.selectedPart + 1);
+      // that nought can mean the background; the list is read at that index.
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.pickedTexture);
+      gl.uniform1i(this.outlineUniforms.picked, 1);
+      gl.uniform1f(this.outlineUniforms.partCount, this.partCount);
       /* Wide enough to read on a high-density display, where a line one pixel
        * across is a line half a pixel across as far as the eye is concerned.
        * Scaled by what the canvas is drawn at rather than by what it is shown

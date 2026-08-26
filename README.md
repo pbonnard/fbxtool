@@ -268,8 +268,10 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
 - **Flip X / Y / Z**, remembered per file, written into the export; winding switched for an odd number of mirrored axes.
 - **Turn** — a quarter turn of the camera about the up axis, remembered per file, never exported.
 - **Explode** slider, in the vertex shader, with the shadow pass and ground plane following.
-- **Click to select** a part by index buffer read-back; part name, triangle count, bounds and materials shown.
+- **Click to select** a part by index buffer read-back; part name, triangle count, bounds and materials shown. Ctrl-click picks out more than one, and the line is drawn round the set (not shift — that pans the camera).
 - **Delete** (`Delete`) and **split** a part — `split` by connected geometry, `by material` by the file's own grouping. Held as a segment list, so edits are cheap and re-splittable.
+- **Rename** a part by typing over its name in the readout. The new name is written on the node an export makes, which is what a car's config, the clips beside it and the game look a part up by; the pieces of a split share one node, so a piece renamed is renamed on screen and says so.
+- **Merge** (`J`) every picked part into one, across meshes the file never had together; `unmerge` puts them back under the names and materials they went in with. A merge is held in world space and placed by no node, so it is written at the root of an export and a clip beside the car no longer moves it.
 - **Smooth ×1 / ×2** — Catmull-Clark over polygons before triangulation, with open borders smoothed as curves, normals and UVs subdivided linearly. Automatic level held to a 384 MiB vertex-buffer budget, and said when held back.
 - `Ctrl+Z` / `Ctrl+Y` undo and redo; **Restore all** puts the scene back.
 - **Ground** — a floor at the model's lowest point with a self-shadowing depth-map shadow; toggleable.
@@ -309,8 +311,8 @@ Colour and alpha are kept unpremultiplied all the way to the GPU.
 
 ## Export
 
-**Export** writes what is on screen — assigned materials, deleted and split
-parts included.
+**Export** writes what is on screen — assigned materials, and parts deleted,
+split, merged or renamed.
 
 | | |
 | --- | --- |
@@ -395,7 +397,7 @@ of `FbxError`.
 - The Python side evaluates no geometry — no triangulation, transforms or bounding boxes; that happens in the web viewer.
 - Encrypted FBX files are reported, not decrypted.
 - The version table ends at 7700; newer stamps are described generically.
-- Deletes and splits last only for the session; assignments remember whole parts only.
+- Deletes, splits, merges and renames last only for the session; assignments remember whole parts only, so a merge is not filed under any of the parts it was made of.
 
 ## Development
 
@@ -439,7 +441,7 @@ python3 -m pytest tests/test_convert.py              # the kn5 -> glTF command
 node web/test/shaders.js <dir> <chrome.kn5> <paint.kn5> <plain.fbx>  # the shaders switch
 node web/test/acmaps.js <dark.kn5> <bright.kn5> <tiled.kn5>  # the per-texel finish
 node web/test/drop.js samples/pyramid.obj samples/pyramid.mtl samples/checker.png
-node web/test/edits.js samples/Shelby.fbx            # deleting and splitting
+node web/test/edits.js samples/Shelby.fbx            # deleting, splitting, merging, renaming
 ```
 
 `tests/fbxbuild.py` writes `.blend` and glTF fixtures, so those readers are

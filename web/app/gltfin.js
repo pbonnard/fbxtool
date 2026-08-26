@@ -169,6 +169,26 @@ const FbxGltfIn = (function () {
     5126: { array: Float32Array, size: 4 },
   };
   const COMPONENTS = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
+  /* What this reader does something with. Everything else a file may declare
+   * is read past: an extension it merely uses is a refinement of what is there
+   * anyway, and ignoring one leaves a model that draws. */
+  const KNOWN_EXTENSIONS = new Set([
+    'KHR_draco_mesh_compression', 'KHR_texture_basisu', 'KHR_materials_ior',
+    'KHR_materials_specular', 'KHR_materials_transmission',
+    'KHR_materials_emissive_strength', 'KHR_materials_pbrSpecularGlossiness',
+  ]);
+
+  const COMPONENT_NAMES = {
+    5120: 'int8', 5121: 'uint8', 5122: 'int16',
+    5123: 'uint16', 5125: 'uint32', 5126: 'float32',
+  };
+
+  /** How many values an accessor holds, without reading any of them. */
+  function accessorLength(json, index) {
+    const accessor = index === undefined ? null : (json.accessors || [])[index];
+    if (!accessor) return 0;
+    return (accessor.count || 0) * (COMPONENTS[accessor.type] || 0);
+  }
 
   /** An accessor's values, de-interleaved into a plain array. */
   function readAccessor(json, buffers, index, warnings) {
@@ -337,10 +357,12 @@ const FbxGltfIn = (function () {
     }
 
     // Buffers: the container's own, a data: URI, or a file dropped alongside.
+    const external = [];
     const buffers = (json.buffers || []).map((buffer, index) => {
       if (buffer.uri === undefined) return binary;
       if (/^data:/i.test(buffer.uri)) return fromDataUri(buffer.uri);
       const named = fromUri(buffer.uri);
+      external.push(buffer.uri);
       const file = supplied.get(baseName(named));
       if (!file) {
         warnings.push(`buffer ${index} is in ${named}, which was not supplied`
@@ -557,6 +579,7 @@ const FbxGltfIn = (function () {
 
     /* ---- meshes: one Geometry and one Model per primitive */
     let triangleless = 0;
+    let draconic = 0;
     let compressed = 0;
     const meshParts = (json.meshes || []).map((mesh, meshIndex) =>
       (mesh.primitives || []).map((primitive, primitiveIndex) => {
@@ -570,6 +593,7 @@ const FbxGltfIn = (function () {
         // own: the accessors it leaves behind describe a mesh that is not
         // there, so everything comes out of the block instead.
         const draco = (primitive.extensions || {}).KHR_draco_mesh_compression;
+        if (draco) draconic++;
         const decoded = draco ? decompress(json, buffers, draco, warnings) : null;
         if (draco && !decoded) {
           compressed++;
@@ -704,10 +728,29 @@ const FbxGltfIn = (function () {
         connections.push(node('C', [S('OO'), L(nodeUids[root]), L(0)]));
       }
     }
+    /* Off the accessors, so it counts what the file says it holds — including
+     * the primitives whose geometry never made it through. */
+    const triangles = (json.meshes || []).reduce((sum, mesh) =>
+      sum + (mesh.primitives || []).reduce((count, primitive) => count + Math.floor(
+        (primitive.indices !== undefined
+          ? accessorLength(json, primitive.indices)
+          : Math.floor(accessorLength(json, (primitive.attributes || {}).POSITION) / 3)
+        ) / 3), 0), 0);
+
     if (triangleless) warnings.push(`${triangleless} primitive(s) held no triangles`);
     if (compressed) {
       warnings.push(`${compressed} mesh part(s) are compressed with Draco and `
         + 'would not decompress, so their geometry is missing');
+    }
+    /* An extension a file *requires* is one it cannot be read without. Only
+     * the ones this reader does not know are worth saying so about: a Draco
+     * block or a KTX2 image is decompressed here, so demanding them is not a
+     * problem — it is a description of the file, which the report already
+     * gives under Extensions required. */
+    const unknown = (json.extensionsRequired || []).filter((name) => !KNOWN_EXTENSIONS.has(name));
+    if (unknown.length) {
+      warnings.push('this file requires extensions this reader does not know: '
+        + unknown.join(', '));
     }
 
     /* ---- the document */
@@ -756,13 +799,29 @@ const FbxGltfIn = (function () {
       extra: {
         generator,
         gltfVersion: (json.asset && json.asset.version) || '',
+        copyright: (json.asset && json.asset.copyright) || '',
         meshes: (json.meshes || []).length,
-        primitives: meshParts.reduce((sum, parts) => sum + parts.length, 0),
+        /* Counted off the document rather than off what was built, so a
+         * primitive this reader turned away is still in the total. */
+        primitives: (json.meshes || []).reduce(
+          (sum, mesh) => sum + (mesh.primitives || []).length, 0),
+        triangles,
+        dracoPrimitives: draconic,
+        dracoUnread: compressed,
         nodes: (json.nodes || []).length,
         materials: (json.materials || []).length,
         images: (json.images || []).length,
         buffers: (json.buffers || []).length,
+        bufferViews: (json.bufferViews || []).length,
+        accessors: (json.accessors || []).length,
+        animations: (json.animations || []).length,
+        skins: (json.skins || []).length,
+        cameras: (json.cameras || []).length,
         extensions: json.extensionsUsed || [],
+        extensionsRequired: json.extensionsRequired || [],
+        externalBuffers: external,
+        componentTypes: [...new Set((json.accessors || []).map(
+          (a) => COMPONENT_NAMES[a.componentType] || String(a.componentType)))].sort(),
       },
     };
   }

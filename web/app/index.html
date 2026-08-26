@@ -111,19 +111,30 @@
       </select>
       <button id="export-gltf" type="button" disabled>Export</button>
       <button id="restore-all" type="button"
-        title="Put every deleted part back and undo every split" hidden disabled>Restore all</button>
+        title="Put every deleted part back and undo every split and merge" hidden disabled>Restore all</button>
     </div>
     <p id="mesh-info" class="mesh-info">no file loaded</p>
     <div id="part-info" class="part-info" hidden>
-      <span id="part-name" class="part-name"></span>
+      <!-- The name is the field itself: a part is renamed by typing over what
+           it is called, the way a material is in the Materials tab. What is
+           typed is taken when the field is finished with, not letter by
+           letter. -->
+      <input id="part-name" class="part-name" type="text" spellcheck="false"
+        autocomplete="off" data-field="name"
+        title="What this part is called — Enter to keep it, Escape to leave it">
+      <span id="part-detail" class="part-detail"></span>
       <span class="part-actions">
         <select id="part-material" title="The material this part wears"></select>
         <button id="part-split" type="button"
           title="Cut this part into the loose pieces it is made of (S)">split</button>
         <button id="part-split-material" type="button"
           title="Cut this part into one piece per material (M)">by material</button>
+        <!-- Ctrl and a click picks out a second part; merge joins everything
+             picked into one. Not shift: that is the camera's pan. -->
+        <button id="part-merge" type="button" disabled
+          title="Join several parts into one — ctrl-click another part to pick it too (J)">merge</button>
         <button id="part-delete" type="button"
-          title="Take this part out of the scene (Delete)">delete</button>
+          title="Take the picked parts out of the scene (Delete)">delete</button>
       </span>
     </div>
     <div id="drop" class="drop">

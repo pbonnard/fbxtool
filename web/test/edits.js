@@ -1,17 +1,19 @@
-/* Deleting a part out of a scene, and cutting one into its pieces.
+/* Deleting a part out of a scene, cutting one into its pieces, putting
+ * several back together as one, and calling one something else.
  *
  *   node web/test/edits.js <scene.fbx> [more...]
  *
  * What makes these checkable rather than merely visible is that nothing is
  * allowed to go missing: a delete takes exactly its own triangles out of the
- * screen, the report and the export, a split moves none at all, and undo puts
- * the scene back to the count it started from. Every number is compared with
+ * screen, the report and the export, a split and a merge move none at all, and
+ * undo puts the scene back to the count it started from. Every number is compared with
  * what the same page said a moment earlier, so a change of convention here
  * cannot quietly agree with itself.
  */
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { launch } = require('./chromium');
@@ -38,6 +40,8 @@ const state = (page) => page.evaluate(() => {
     edits: window.fbxtool.edits && {
       removed: window.fbxtool.edits.removed.map((r) => r.name),
       split: window.fbxtool.edits.split.length,
+      merged: window.fbxtool.edits.merged.length,
+      renamed: window.fbxtool.edits.renamed.length,
       assigned: window.fbxtool.edits.assigned,
       added: window.fbxtool.edits.added,
       parts: window.fbxtool.edits.parts,
@@ -76,6 +80,16 @@ const scanline = (page, samples = 41) => page.evaluate((n) => {
   return hits;
 }, samples);
 
+/** Put a file on the page and wait for it to be there. */
+async function reload(page, file) {
+  const seen = await page.evaluate(() => window.fbxtool.loadCount);
+  await page.setInputFiles('#file-input', []);
+  await page.setInputFiles('#file-input', [file]);
+  await page.waitForFunction((count) => window.fbxtool.loadCount > count, seen,
+    { timeout: 300000 });
+  await page.waitForTimeout(500);
+}
+
 async function main() {
   const files = process.argv.slice(2);
   if (!files.length) {
@@ -96,12 +110,7 @@ async function main() {
 
   for (const file of files) {
     console.log(path.basename(file));
-    const before = await page.evaluate(() => window.fbxtool.loadCount);
-    await page.setInputFiles('#file-input', []);
-    await page.setInputFiles('#file-input', [file]);
-    await page.waitForFunction((seen) => window.fbxtool.loadCount > seen, before,
-      { timeout: 300000 });
-    await page.waitForTimeout(500);
+    await reload(page, file);
 
     const start = await state(page);
     check('the file opens with nothing edited',
@@ -236,6 +245,273 @@ async function main() {
     } else {
       console.log('  --   no part in this file wears more than one material');
     }
+
+    // ---- merge
+    /* The inverse of the split, and checked the same way: nothing may move and
+     * nothing may go missing. What makes it worth a check of its own is that a
+     * merge is the one part in the scene that no node placed, so the two things
+     * a part gets from its node — the mesh written in that node's own space,
+     * and the line drawn round it — both have to work without one. */
+    await page.evaluate(() => window.fbxtool.restoreAll());
+    await page.waitForTimeout(200);
+    const intact = await state(page);
+    /* Picked with the mouse, holding the key, rather than by calling the page's
+     * own selectPart. A merge is the one edit that needs two parts, and the
+     * only way to say so is a gesture — so the gesture is what has to be
+     * checked. Asking the page to select for us would prove the edit and miss
+     * the whole of the way in to it. */
+    const spots = await page.evaluate(() => {
+      const canvas = document.getElementById('viewport');
+      const found = new Map();
+      for (let y = 1; y < 24; y++) {
+        for (let x = 1; x < 48; x++) {
+          const at = [(canvas.clientWidth * x) / 48, (canvas.clientHeight * y) / 24];
+          const hit = window.fbxtool.viewer.pickPart(at[0], at[1]);
+          if (hit >= 0 && !found.has(hit)) found.set(hit, at);
+        }
+      }
+      const box = canvas.getBoundingClientRect();
+      return [...found].map(([index, at]) => ({ index, x: box.left + at[0], y: box.top + at[1] }));
+    });
+    if (intact.parts > 1 && spots.length > 1) {
+      // Pressed with one part picked, it says what the second would take
+      // rather than doing nothing — which is what a dead button looks like.
+      await page.mouse.click(spots[0].x, spots[0].y);
+      await page.waitForTimeout(150);
+      await page.click('#part-merge');
+      await page.waitForTimeout(200);
+      const alone = await state(page);
+      check('merging one part says what it would take, and changes nothing',
+        alone.parts === intact.parts && /ctrl-click another/.test(alone.status),
+        alone.status);
+
+      await page.keyboard.down('Control');
+      await page.mouse.click(spots[1].x, spots[1].y);
+      await page.keyboard.up('Control');
+      await page.waitForTimeout(150);
+      const picked = await page.evaluate(() => {
+        const table = window.fbxtool.partTable;
+        const order = window.fbxtool.selectedParts;
+        return {
+          order,
+          names: order.map((index) => table[index].name),
+          triangles: order.reduce((sum, index) => sum + table[index].triangles, 0),
+          picked: order,
+        };
+      });
+      check('a modified click picks a second part without letting the first go',
+        picked.picked.length === 2, picked.names.join(' + '));
+      /* And shift does not, however tempting a second modifier is: shift and
+       * the pointer is how the camera pans, and a pan that ends where it began
+       * is a click. Sharing the key meant panning quietly picked a part, and a
+       * second part picked is one that can no longer be renamed. */
+      await page.keyboard.down('Shift');
+      await page.mouse.move(spots[0].x, spots[0].y);
+      await page.mouse.down();
+      await page.mouse.move(spots[0].x + 2, spots[0].y + 1);
+      await page.mouse.move(spots[0].x, spots[0].y);
+      await page.mouse.up();
+      await page.keyboard.up('Shift');
+      await page.waitForTimeout(150);
+      const panned = await page.evaluate(() => window.fbxtool.selectedParts.length);
+      check('but panning the camera with shift does not pick anything else',
+        panned <= 1, `${panned} part(s) picked after a shift pan`);
+      // Put the two back, since the merge below is about them.
+      await page.mouse.click(spots[0].x, spots[0].y);
+      await page.keyboard.down('Control');
+      await page.mouse.click(spots[1].x, spots[1].y);
+      await page.keyboard.up('Control');
+      await page.waitForTimeout(150);
+      const ringed = await page.evaluate(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        const canvas = document.getElementById('viewport');
+        const gl = canvas.getContext('webgl2');
+        const pixels = new Uint8Array(canvas.width * canvas.height * 4);
+        gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        // The line is drawn in one colour and nothing else in the scene is.
+        let lit = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] > 220 && pixels[i + 1] > 100 && pixels[i + 1] < 160
+            && pixels[i + 2] < 60) lit++;
+        }
+        return lit;
+      });
+      check('and both of them are drawn round, not just the last',
+        ringed > 0, `${ringed} pixel(s) of line`);
+
+      await page.click('#part-merge');
+      await page.waitForTimeout(200);
+      const merged = await state(page);
+      check('merging joins them into one part',
+        merged.parts === intact.parts - 1, `${picked.names.length} into 1`);
+      check('and moves no triangles at all',
+        merged.triangles === intact.triangles && merged.drawn === intact.drawn,
+        `${merged.triangles.toLocaleString()} still there`);
+      const held = await page.evaluate((names) => {
+        const part = window.fbxtool.partTable.find((entry) => !names.includes(entry.name)
+          && entry.name.includes(' + '));
+        return part ? { name: part.name, triangles: part.triangles } : null;
+      }, picked.names);
+      check('the part that is left holds the whole of both',
+        held && held.triangles === picked.triangles,
+        held ? `${held.name} — ${held.triangles.toLocaleString()} of `
+          + `${picked.triangles.toLocaleString()}` : 'no merged part found');
+      check('and the report says what was merged out of what',
+        merged.reported && merged.edits && merged.edits.merged === 1,
+        merged.status);
+
+      const joined = await exported(page);
+      check('an export writes the merge as the one mesh it now is',
+        joined && joined.triangles === merged.drawn,
+        joined ? `${joined.triangles.toLocaleString()} written, `
+          + `${joined.meshes} mesh(es) in ${joined.nodes} node(s)` : 'nothing written');
+
+      const hits = await scanline(page);
+      check('a click finds the merged part like any other',
+        hits.some((hit) => hit >= 0) && hits.every((hit) => hit < merged.parts),
+        `${new Set(hits.filter((h) => h >= 0)).size} distinct part(s) along the middle`);
+
+      // The split button becomes an unmerge on a part that was merged.
+      await page.evaluate((name) => window.fbxtool.selectPart(
+        window.fbxtool.partTable.findIndex((part) => part.name === name)), held.name);
+      const label = await page.textContent('#part-split');
+      check('the split button offers to undo the merge instead',
+        label.trim() === 'unmerge', label.trim());
+      await page.click('#part-split');
+      await page.waitForTimeout(200);
+      const apart = await state(page);
+      check('and taking it apart gives back the parts it was made of, by name',
+        apart.parts === intact.parts
+        && picked.names.every((name) => apart.names.includes(name)),
+        apart.names.slice(0, 4).join(', '));
+      check('with every triangle still where it was',
+        apart.triangles === intact.triangles && apart.drawn === intact.drawn,
+        `${apart.triangles.toLocaleString()} still there`);
+
+      /* Merged once more, so the export of a merge can be read back. The
+       * parts are found by name: an unmerge puts them back in the order the
+       * merge held them, which is not the order they were picked in. */
+      await page.evaluate((names) => {
+        const table = window.fbxtool.partTable;
+        const indices = names.map((name) => table.findIndex((part) => part.name === name));
+        window.fbxtool.selectParts(indices);
+        window.fbxtool.mergeParts(indices);
+      }, picked.names);
+      await page.waitForTimeout(200);
+
+      /* And where it lands. Every other mesh here is written in its node's own
+       * space and put where that node says; a merge is written in world space
+       * under a node that says nothing. Getting those two the wrong way round
+       * would move the part and would not change a single count, so the only
+       * check that can see it is reading the export back and finding the scene
+       * standing exactly where it stood. */
+      /* Measured against the scene around it rather than in units of its own:
+       * a glTF is written in metres and this file is in centimetres, so the
+       * copy that comes back is a hundredth the size and every absolute number
+       * differs. Where the part sits inside the whole does not. */
+      const boxOf = (name) => page.evaluate((called) => {
+        /* However many parts now go by that name. A mesh wearing several
+         * materials is written as one mesh of a primitive each, and a
+         * primitive is read back as a part of its own — so the merge comes
+         * back as one part per material it wore, named after it. */
+        const parts = window.fbxtool.partTable.filter((entry) => entry.name === called
+          || entry.name.startsWith(`${called}/`));
+        if (!parts.length) return null;
+        const min = window.fbxtool.viewer.meshMin;
+        const max = window.fbxtool.viewer.meshMax;
+        const size = [0, 1, 2].map((k) => (max[k] - min[k]) || 1);
+        const low = [0, 1, 2].map((k) => Math.min(...parts.map((part) => part.min[k])));
+        const high = [0, 1, 2].map((k) => Math.max(...parts.map((part) => part.max[k])));
+        return {
+          box: [...low, ...high].map((value, at) => (value - min[at % 3]) / size[at % 3]),
+          triangles: parts.reduce((sum, part) => sum + part.triangles, 0),
+        };
+      }, name);
+      const stood = await boxOf(held.name);
+      const copy = path.join(os.tmpdir(), 'fbxtool-merged.glb');
+      const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 180000 }),
+        page.click('#export-gltf'),
+      ]);
+      await download.saveAs(copy);
+      await reload(page, copy);
+      const round = await boxOf(held.name);
+      const drawn = await page.evaluate(() => window.fbxtool.viewer.triangleCount);
+      check('and comes back holding what it held',
+        round && round.triangles === held.triangles && drawn === merged.drawn,
+        round ? `${round.triangles.toLocaleString()} of `
+          + `${held.triangles.toLocaleString()}` : 'nothing came back under that name');
+      check('and stands where it stood, not where a node would have put it',
+        stood && round
+        && stood.box.every((value, at) => Math.abs(value - round.box[at]) < 5e-3),
+        round ? `${round.box.map((v) => v.toFixed(3)).join(',')} against `
+          + `${stood.box.map((v) => v.toFixed(3)).join(',')}` : 'nothing to compare');
+
+      // The round trip left the exported copy on screen; this run is about the
+      // file it came from.
+      await reload(page, file);
+    } else {
+      console.log('  --   nothing here can be picked twice, so there is nothing to merge');
+    }
+
+    // ---- rename
+    /* Typed into the field, the way a hand does it, because the field is the
+     * whole of the gesture. What makes this worth checking past the readout is
+     * where the name has to end up: on the node in the export, since a name is
+     * what a car's config, the clips beside it and the game look a part up by.
+     * A rename nobody can see downstream would be a rename in appearance only.
+     */
+    await page.evaluate(() => window.fbxtool.restoreAll());
+    await page.waitForTimeout(200);
+    const named = await state(page);
+    await page.evaluate(() => window.fbxtool.selectPart(0));
+    await page.waitForTimeout(150);
+    const called = named.names[0];
+    await page.fill('#part-name', 'DOOR_L');
+    await page.press('#part-name', 'Enter');
+    await page.waitForTimeout(300);
+    const callsIt = await state(page);
+    check('a part can be called something else',
+      callsIt.names[0] === 'DOOR_L' && callsIt.parts === named.parts,
+      callsIt.status);
+    check('and nothing about the geometry moves with it',
+      callsIt.triangles === named.triangles && callsIt.drawn === named.drawn,
+      `${callsIt.triangles.toLocaleString()} still there`);
+    check('the report calls it a rename and marks the model it is',
+      callsIt.reported && callsIt.edits && callsIt.edits.renamed === 1
+      && callsIt.marks > 0, `${callsIt.marks} mark(s)`);
+
+    const under = await exported(page);
+    check('an export writes the node under the name it now goes by',
+      under && (under.nodeNames || []).includes('DOOR_L')
+      && !(under.nodeNames || []).includes(called),
+      (under.nodeNames || []).slice(0, 6).join(', '));
+    check('and calls that a rename rather than a node it dropped',
+      under && under.dropped
+      && under.dropped.renamed.includes(`${called} → DOOR_L`)
+      && !under.dropped.nodes.includes(called),
+      under && under.dropped ? `renamed ${under.dropped.renamed.join(', ')}, `
+        + `dropped ${under.dropped.nodes.length} node(s)` : 'nothing written');
+
+    // Cleared, it goes back to what the file called it, and the edit is over.
+    await page.evaluate(() => window.fbxtool.selectPart(0));
+    await page.fill('#part-name', '');
+    await page.press('#part-name', 'Enter');
+    await page.waitForTimeout(300);
+    const restored = await state(page);
+    check('clearing the field gives the file’s own name back',
+      restored.names[0] === called && !restored.edits && !restored.reported, restored.status);
+
+    // Escape leaves the name alone, however much was typed over it.
+    await page.evaluate(() => window.fbxtool.selectPart(0));
+    await page.fill('#part-name', 'NOT_THIS');
+    await page.press('#part-name', 'Escape');
+    await page.waitForTimeout(250);
+    const escaped = await state(page);
+    check('and Escape gives up on what was typed',
+      escaped.names[0] === called && !escaped.edits,
+      await page.inputValue('#part-name'));
 
     // ---- materials
     const beforeMaterials = await state(page);

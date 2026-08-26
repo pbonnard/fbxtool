@@ -1,4 +1,4 @@
-/* Taking a part out of a scene, and taking a part apart.
+/* Taking a part out of a scene, taking a part apart, and putting parts together.
  *
  * The geometry behind the two edits the viewer offers, kept away from the DOM
  * so it can be run on its own. A piece is a triangle soup — nine floats of
@@ -6,6 +6,10 @@
  * and both splits answer with lists of triangle indices into it rather than
  * with new vertex data. Nothing is copied until `slice`, so splitting a split
  * costs no more than splitting once.
+ *
+ * `join` runs the other way, taking pieces already cut and laying them end to
+ * end as one. It is the only thing here that has to copy: a merge spans parts
+ * that were never one array, so there is no numbering left to answer in.
  */
 'use strict';
 
@@ -175,6 +179,75 @@ const FbxEdits = (function () {
   }
 
   /**
+   * Several pieces as one, in the order given: the counterpart of `slice`.
+   *
+   * A copy and not a weld. Two parts that meet keep both their surfaces, and
+   * two that overlap keep both of those — a merge says the triangles are one
+   * part from here on, not that the geometry has been made watertight. The
+   * material slot rides on the triangle, so a merge of parts wearing different
+   * materials still draws each of them in what it wore.
+   */
+  function join(pieces) {
+    const kept = pieces.filter((piece) => piece && piece.triangleCount);
+    if (kept.length < 2) return kept[0] || null;
+    const triangleCount = kept.reduce((sum, piece) => sum + piece.triangleCount, 0);
+    // One piece with UVs is enough to need room for them; the pieces without
+    // leave nought where the others have theirs, which is what an untextured
+    // part is drawn with anyway.
+    const hasUv = kept.some((piece) => piece.uvs && piece.uvs.length);
+    const positions = new Float32Array(triangleCount * 9);
+    const normals = new Float32Array(triangleCount * 9);
+    const uvs = new Float32Array(hasUv ? triangleCount * 6 : 0);
+    const materials = new Float32Array(triangleCount * 3);
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+
+    let vertexAt = 0;
+    let cornerAt = 0;
+    for (const piece of kept) {
+      positions.set(piece.positions.subarray(0, piece.triangleCount * 9), vertexAt);
+      normals.set(piece.normals.subarray(0, piece.triangleCount * 9), vertexAt);
+      if (uvs.length && piece.uvs && piece.uvs.length) {
+        uvs.set(piece.uvs.subarray(0, piece.triangleCount * 6), cornerAt * 2);
+      }
+      materials.set(piece.materials.subarray(0, piece.triangleCount * 3), cornerAt);
+      vertexAt += piece.triangleCount * 9;
+      cornerAt += piece.triangleCount * 3;
+      for (let k = 0; k < 3; k++) {
+        if (piece.min[k] < min[k]) min[k] = piece.min[k];
+        if (piece.max[k] > max[k]) max[k] = piece.max[k];
+      }
+    }
+
+    return {
+      ...kept[0],
+      positions,
+      normals,
+      uvs,
+      materials,
+      hasUv,
+      triangleCount,
+      // Counted in triangles, like a slice: which polygons they were cut from
+      // is a fact about the file, not about what has been made of them.
+      polygonCount: triangleCount,
+      min,
+      max,
+      materialNames: [...new Set(kept.flatMap((piece) => piece.materialNames || []))],
+      /* A lens colour belongs to a part, and a merge is a new part. It keeps
+       * one only where every piece of it was the same lens: otherwise a body
+       * merged with a lamp would be tinted the colour of the lamp, over the
+       * whole of it. */
+      lens: kept.every((piece) => sameLens(piece.lens, kept[0].lens)) ? kept[0].lens : null,
+    };
+  }
+
+  /** Whether two parts are lit as the same lens, either of them being none. */
+  function sameLens(a, b) {
+    if (!a || !b) return !a && !b;
+    return a.length === b.length && a.every((value, at) => value === b[at]);
+  }
+
+  /**
    * The same piece wearing one material throughout.
    *
    * A copy rather than a repaint in place: a piece cut from a part that has
@@ -202,7 +275,59 @@ const FbxEdits = (function () {
     return faces;
   }
 
-  return { shells, byMaterial, slice, paint, through, every, weldCorners };
+  /**
+   * The cuts of a part as one piece, with the way back to what they came from.
+   *
+   * A cut is a part and, where it was split first, the triangles of that part
+   * it brought: `{ source, faces }`, with `faces` null for the whole of it.
+   * `pieceOf` answers with the piece a source names, or nothing where that part
+   * is not in the scene — a cut of a part that is gone is dropped rather than
+   * drawn empty.
+   *
+   * One cut comes back as itself, so an ordinary part costs no copy at all.
+   */
+  function gather(cuts, pieceOf) {
+    const slices = [];
+    const from = [];
+    for (const cut of cuts) {
+      const source = pieceOf(cut.source);
+      if (!source) continue;
+      const piece = slice(source, cut.faces);
+      if (!piece.triangleCount) continue;
+      slices.push(piece);
+      from.push(cut);
+    }
+    if (!slices.length) return null;
+    return { piece: slices.length === 1 ? slices[0] : join(slices), slices, from };
+  }
+
+  /**
+   * Read a list of a gathered piece's triangles back into cuts of its parts.
+   *
+   * The pieces were laid end to end in the order they were gathered, so where
+   * one run ends and the next begins is all it takes to sort a cut of the whole
+   * back into a cut of each. What comes back is in each part's own numbering,
+   * which is what a segment holds and what an export slices by.
+   */
+  function apart(gathered, faces) {
+    const out = [];
+    let at = 0;
+    gathered.slices.forEach((piece, index) => {
+      const start = at;
+      at += piece.triangleCount;
+      const local = [];
+      for (const face of faces) if (face >= start && face < at) local.push(face - start);
+      if (!local.length) return;
+      out.push({
+        source: gathered.from[index].source,
+        faces: through(gathered.from[index].faces, Int32Array.from(local)),
+      });
+    });
+    return out;
+  }
+
+
+  return { shells, byMaterial, slice, join, gather, apart, paint, through, every, weldCorners };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FbxEdits;

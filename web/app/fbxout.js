@@ -391,10 +391,24 @@ const FbxOut = (function () {
     const materialUid = new Map();
     const pictureFor = textures(make);
     const worn = new Set();
+    /* What tells one material from another. The file's own id where there is
+     * one, and the name only for a material added here, which has no id and is
+     * unique by name anyway.
+     *
+     * Not the name alone, which was the whole of it and is not an identity: a
+     * 3ds Max scene can file every material in a car under the car's own name
+     * — a Corona paint, its leathers and its chrome all called the same thing
+     * and differing only in what they look like — and folding those together
+     * writes the whole car in one colour. Two materials the file does keep
+     * apart are written apart, even where they would come out the same; a
+     * record more than is strictly needed costs a few hundred bytes, and the
+     * other way costs the car its paint. */
+    const identityOf = (entry) => (entry.uid == null ? `name:${entry.name}` : `uid:${entry.uid}`);
     const materialFor = (entry) => {
-      if (materialUid.has(entry.name)) return materialUid.get(entry.name);
+      const known = identityOf(entry);
+      if (materialUid.has(known)) return materialUid.get(known);
       const uid = materialRecord(entry, make, scene.acShaders === true);
-      materialUid.set(entry.name, uid);
+      materialUid.set(known, uid);
       // And the maps it wears, hung off it by the property each one drives.
       const wearing = [];
       const base = images.get(entry.name);

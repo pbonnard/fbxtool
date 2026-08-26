@@ -18,6 +18,7 @@ const FbxPalette = require(path.join(APP, 'palette.js'));
 const FbxGltf = require(path.join(APP, 'gltf.js'));
 const FbxGltfIn = require(path.join(APP, 'gltfin.js'));
 const FbxEdits = require(path.join(APP, 'edits.js'));
+const FbxReport = require(path.join(APP, 'report.js'));
 
 let failures = 0;
 
@@ -397,6 +398,70 @@ check('and a stray per-cent that is no escape is left as it is', (() => {
   })));
   return doc.warnings.some((w) => /100%\.bin/.test(w));
 })());
+
+console.log('\ngltf in: what the report says the file holds');
+/* Everything a glTF says about itself outside its geometry — who wrote it, who
+ * owns it, what it needs to be read at all — sits in the document rather than
+ * in the record tree the reader builds, so it reaches the report only by being
+ * carried across on the side. A file holding all of it at once catches any one
+ * of them being dropped on the way. */
+const described = (() => {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const indices = new Uint16Array([0, 1, 2, 0]);
+  const doc = FbxGltfIn.parse(new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.0', generator: 'Blender glTF I/O', copyright: 'Studio X' },
+    extensionsUsed: ['KHR_texture_basisu'],
+    extensionsRequired: ['KHR_texture_basisu'],
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    animations: [{ channels: [], samplers: [] }],
+    skins: [{ joints: [] }],
+    cameras: [{ type: 'perspective' }],
+    buffers: [{ uri: 'tri.bin', byteLength: 44 }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 8 }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }],
+  })), {
+    files: new Map([['tri.bin', new Uint8Array(Buffer.concat(
+      [Buffer.from(positions.buffer), Buffer.from(indices.buffer)]))]]),
+  });
+  doc.fileName = 'tri.gltf';
+  doc.fileSize = 44;
+  const html = FbxReport.render(FbxAnalyze.analyze(doc));
+  // The File section is the first one; the rest of the report is not in question.
+  return { doc, file: html.slice(0, html.indexOf('</section>')) };
+})();
+const said = (text) => described.file.includes(text);
+check('the asset block names who wrote the file and who owns it',
+  said('Blender glTF I/O') && said('Studio X'));
+check('a triangle is counted, though the file itself counts only accessors',
+  said('1 primitive, 1 triangles'));
+check('the buffer table is spelled out, not just how many buffers there are',
+  said('1 (2 views, 2 accessors)'));
+check('the file beside it is named', said('tri.bin'));
+check('and what its accessors are made of', said('float32, uint16'));
+check('the document says what else it carries',
+  said('<dt>Animations</dt><dd>1</dd>') && said('<dt>Skins</dt><dd>1</dd>')
+  && said('<dt>Cameras</dt><dd>1</dd>'));
+check('an extension the file merely uses is kept apart from one it demands',
+  said('<dt>Extensions used</dt><dd>KHR_texture_basisu</dd>')
+  && said('<dt>Extensions required</dt><dd>KHR_texture_basisu</dd>'));
+check('demanding one this reader knows is no cause for a warning',
+  // A KTX2 image is decoded here, so a file that insists on them is readable.
+  !described.doc.warnings.some((w) => /requires extensions/.test(w)),
+  described.doc.warnings.join(' | ') || 'none');
+check('but demanding one it does not know is', (() => {
+  const doc = FbxGltfIn.parse(new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.0' },
+    extensionsRequired: ['EXT_meshopt_compression', 'KHR_texture_basisu'],
+  })));
+  return doc.warnings.some((w) => /does not know: EXT_meshopt_compression$/.test(w));
+})());
+check('what the file does not hold is left out rather than printed as none',
+  !said('<dt>Compressed</dt>'));
 
 console.log('\npalette: colour inputs');
 // A colour input speaks sRGB; shading is linear. Mid grey is the giveaway:
@@ -1005,6 +1070,57 @@ check('a material with only a normal map is still blended by its image',
 check('and a material with a map is written as textured',
   textured.stats.images === 2 && textured.stats.textures >= 2,
   `${textured.stats.images} image(s), ${textured.stats.textures} texture(s)`);
+console.log('\ngltf: a name is not a material');
+/* Two materials called the same thing, differing only in colour. It reads as
+ * an odd file and it is what a 3ds Max scene routinely is: a Corona car paint,
+ * its leathers and its chrome are all filed under the name of the car, and the
+ * only thing telling them apart is what they look like. Folded together on the
+ * strength of the name, a whole car exports in one colour — which is what this
+ * checks cannot happen again. */
+const sameName = (colours) => FbxGltf.build({
+  name: 'square',
+  meshes: [{
+    name: 'square',
+    mesh: {
+      triangleCount: 2,
+      hasUv: false,
+      positions: square.positions,
+      normals: square.normals,
+      uvs: new Float32Array(0),
+      materials: new Float32Array([0, 0, 0, 1, 1, 1]),
+    },
+    palette: colours.map((colour, at) => ({
+      name: 'Mercedes_Benz_190SL+', group: at, colour,
+      specular: [0.04, 0.04, 0.04], roughness: 0.5, opacity: 1,
+    })),
+  }],
+  nodes: [{ name: 'only', matrix: null, mesh: 0, children: [] }],
+});
+
+/** The JSON chunk of a built .glb, as an object. */
+const documentOf = (made) => {
+  const bytes = new Uint8Array(made.glb);
+  const length = new DataView(made.glb).getUint32(12, true);
+  return JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + length)));
+};
+
+const twoColours = documentOf(sameName([[1, 0, 0], [0, 0, 1]]));
+check('two materials of one name are two materials, where they differ',
+  twoColours.materials.length === 2,
+  `${twoColours.materials.length} written`);
+check('and the triangles are pointed at the one each of them wears',
+  twoColours.meshes[0].primitives.length === 2
+  && new Set(twoColours.meshes[0].primitives.map((p) => p.material)).size === 2);
+check('each keeping the colour it was given', (() => {
+  const base = twoColours.materials
+    .map((m) => m.pbrMetallicRoughness.baseColorFactor.slice(0, 3).map((c) => Math.round(c)));
+  return JSON.stringify(base.sort()) === JSON.stringify([[0, 0, 1], [1, 0, 0]].sort());
+})(), JSON.stringify(twoColours.materials.map((m) => m.name)));
+
+const oneColour = documentOf(sameName([[1, 0, 0], [1, 0, 0]]));
+check('but two that are the same in every way are still written once',
+  oneColour.materials.length === 1, `${oneColour.materials.length} written`);
+
 console.log('\nedits: taking a part apart');
 /* Six triangles making three loose pieces, laid out so that the two ways of
  * splitting disagree — the shells cut it 3/2/1, the materials 3/3:
@@ -1089,6 +1205,87 @@ check('a split of a split still points at the original triangles',
   [...FbxEdits.through(shells[1], Int32Array.from([0]))].join(',') === '3');
 check('and every() names them all in order',
   [...FbxEdits.every(3)].join(',') === '0,1,2');
+
+console.log('\nedits: putting parts together');
+/* A second part to merge the first with: one triangle at z = 5, wearing slot 2,
+ * and carrying no UVs at all — which is the awkward case, since the part it is
+ * joined to has them and the two arrays have to line up regardless. */
+const otherPart = (() => {
+  const positions = Float32Array.from([0, 0, 5, 1, 0, 5, 1, 1, 5]);
+  const normals = Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  return {
+    positions,
+    normals,
+    uvs: new Float32Array(0),
+    materials: Float32Array.from([2, 2, 2]),
+    hasUv: false,
+    name: 'other',
+    materialNames: ['glass'],
+    triangleCount: 1,
+    polygonCount: 1,
+    min: [0, 0, 5],
+    max: [1, 1, 5],
+  };
+})();
+
+const together = FbxEdits.join([FbxEdits.slice(piecePart, shells[1]), otherPart]);
+check('a merge holds every triangle of every part it was given',
+  together.triangleCount === 3);
+check('and is measured round the whole of it',
+  together.min.join(',') === '0,0,0' && together.max.join(',') === '11,1,5',
+  `${together.min.join(',')} .. ${together.max.join(',')}`);
+check('each triangle keeps the material it was wearing',
+  [...together.materials].join(',') === '1,1,1,1,1,1,2,2,2',
+  [...together.materials].join(','));
+check('a part with no UVs of its own leaves nought where the others have theirs',
+  together.uvs.length === 18 && [...together.uvs.slice(12)].join(',') === '0,0,0,0,0,0');
+check('the UVs of the parts that have them are where they were',
+  // The second shell is triangles 3 and 4, and u names the triangle.
+  [...together.uvs.slice(0, 12)].join(',') === '3,0,3,1,3,2,4,0,4,1,4,2',
+  [...together.uvs.slice(0, 12)].join(','));
+check('and the names of everything it now wears come with it',
+  (together.materialNames || []).join(',') === 'glass');
+check('merging one part is that part, uncopied',
+  FbxEdits.join([otherPart]) === otherPart);
+check('a lens colour survives a merge only where every part of it was that lens', (() => {
+  const lamp = { ...otherPart, lens: [1, 0, 0] };
+  const plain = FbxEdits.slice(piecePart, shells[2]);
+  return FbxEdits.join([lamp, { ...lamp }]).lens.join(',') === '1,0,0'
+    && FbxEdits.join([lamp, plain]).lens === null
+    && FbxEdits.join([plain, lamp]).lens === null;
+})());
+
+/* Gathering is what the viewer does to draw a merge and what a split reads:
+ * the parts as one piece, and a way back from its triangles to theirs. */
+const pieces = [piecePart, otherPart];
+const gathered = FbxEdits.gather(
+  [{ source: 1 }, { source: 0, faces: shells[1] }], (source) => pieces[source]);
+check('a gather lays the parts out in the order it was given them',
+  gathered.piece.triangleCount === 3
+  && [...gathered.piece.materials].join(',') === '2,2,2,1,1,1,1,1,1');
+check('a cut of the whole comes back as a cut of each part it touches', (() => {
+  // Its first triangle is the other part's only one; its third is t4 of the first.
+  const cuts = FbxEdits.apart(gathered, Int32Array.from([0, 2]));
+  return cuts.length === 2
+    && cuts[0].source === 1 && [...cuts[0].faces].join(',') === '0'
+    && cuts[1].source === 0 && [...cuts[1].faces].join(',') === '4';
+})());
+check('a cut touching one part names only that one', (() => {
+  const cuts = FbxEdits.apart(gathered, Int32Array.from([1, 2]));
+  return cuts.length === 1 && cuts[0].source === 0
+    && [...cuts[0].faces].join(',') === '3,4';
+})());
+check('and the triangles it names are the parts own, not the merges', (() => {
+  // Triangle 1 of the gathered piece is triangle 3 of the part it came from.
+  const cuts = FbxEdits.apart(gathered, Int32Array.from([1]));
+  return [...cuts[0].faces].join(',') === '3';
+})());
+check('splitting a merge finds the parts it was made of, since they do not touch',
+  FbxEdits.shells(gathered.piece).length === 2);
+check('a gather of one cut is that cut, with nothing joined',
+  FbxEdits.gather([{ source: 1 }], (source) => pieces[source]).piece.triangleCount === 1);
+check('a gather of parts that are all gone is nothing at all',
+  FbxEdits.gather([{ source: 9 }], (source) => pieces[source]) === null);
 
 check('an empty scene is refused', (() => {
   try {

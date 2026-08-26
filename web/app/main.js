@@ -32,8 +32,10 @@
     partInfo: $('part-info'),
     partName: $('part-name'),
     partMaterial: $('part-material'),
+    partDetail: $('part-detail'),
     partSplit: $('part-split'),
     partSplitMaterial: $('part-split-material'),
+    partMerge: $('part-merge'),
     partDelete: $('part-delete'),
     restoreAll: $('restore-all'),
     spinToggle: $('spin-toggle'),
@@ -147,6 +149,15 @@
   /** The parts of what is on screen, and which one the mouse picked. */
   let partTable = [];
   let selectedPart = -1;
+  // Every part picked out, the one the readout describes last. A single-part
+  // edit acts on that one; a merge acts on all of them.
+  let selectedParts = [];
+  /* What a part with no name of its own is shown as. It is a stand-in and not
+   * a name, so the field offers it as a placeholder rather than as a word that
+   * would have to be deleted before anything could be typed. */
+  const UNNAMED = '<unnamed>';
+  // What the last export wrote under a name given here, as `was → is now`.
+  let renamedNodes = [];
   /** The pieces the last build produced, one per part, holes and all: an edit
    *  regroups what is already built rather than building it again. */
   let builtPieces = null;
@@ -747,6 +758,7 @@
     materialGroups = [];
     sceneParts = [];
     builtPieces = null;
+    renamedNodes = [];
     resetEdits();
     setSelectedPart(-1);
     partTable = [];
@@ -1186,17 +1198,26 @@
     const pieces = [];
     const kept = [];
     for (const segment of segments) {
-      const source = built.pieces[segment.source];
-      if (!source) continue;
-      let piece = FbxEdits.slice(source, segment.faces);
-      if (!piece.triangleCount) continue;
-      if (segment.material != null && palette[segment.material]) {
-        const material = palette[segment.material];
-        piece = FbxEdits.paint(piece, segment.material);
-        // Under the name it was read by, like every other part: what it is
-        // called now is looked up when it is shown.
-        piece.materialNames = [material.fromFile.name || material.name];
+      const cut = [];
+      for (const piece of cutsOf(segment)) {
+        const source = built.pieces[piece.source];
+        if (!source) continue;
+        let slice = FbxEdits.slice(source, piece.faces);
+        if (!slice.triangleCount) continue;
+        /* A cut wears what it was wearing when it was merged, unless the part
+         * it is now part of has been given something of its own — which the
+         * whole of it wears, cuts and all. */
+        const worn = segment.material != null ? segment.material : piece.material;
+        if (worn != null && palette[worn]) {
+          slice = FbxEdits.paint(slice, worn);
+          // Under the name it was read by, like every other part: what it is
+          // called now is looked up when it is shown.
+          slice.materialNames = [palette[worn].fromFile.name || palette[worn].name];
+        }
+        cut.push(slice);
       }
+      if (!cut.length) continue;
+      const piece = cut.length === 1 ? cut[0] : FbxEdits.join(cut);
       pieces.push(segment.name ? { ...piece, name: segment.name } : piece);
       kept.push(segment);
     }
@@ -1233,8 +1254,14 @@
         name: piece.name,
         /* Read off the piece this segment was cut from rather than the cut
          * itself: splitting a part in two leaves both halves placed by the
-         * node that placed the whole, and both have to move with it. */
-        key: (built.pieces[kept[index].source] || {}).key,
+         * node that placed the whole, and both have to move with it.
+         *
+         * A merge is placed by no one node — its triangles came from several,
+         * and they are held in world space where they already agree. So it has
+         * no key, and an animation that would have moved one of the parts it
+         * was made of leaves the merge where it stands. */
+        key: kept[index].cuts ? undefined
+          : (built.pieces[kept[index].source] || {}).key,
         centre: [0, 1, 2].map((k) => (piece.min[k] + piece.max[k]) / 2),
         min: piece.min.slice(),
         max: piece.max.slice(),
@@ -1274,6 +1301,33 @@
 
   const newSegment = (source, name, faces, material = null) => (
     { id: ++segmentSerial, source, name, faces, material });
+
+  /**
+   * A part made of several at once.
+   *
+   * A merge is the one edit that cannot be said as `source` and `faces`: what
+   * it holds spans parts that were never one array, so it keeps a list of cuts
+   * instead — each of them a source and, where it was split first, the
+   * triangles of that source it brought with it. A cut carries the material it
+   * was wearing, so merging parts that were painted separately does not undress
+   * them; the segment's own `material`, where it has one, is worn by all of it.
+   *
+   * It has no `source`, deliberately. Everything that files a part under the
+   * one it came from — the assignment, the node that placed it, the mesh an
+   * export writes in that node's own space — has no answer for a merge, and a
+   * missing source is how it says so rather than naming one of them and being
+   * wrong about the rest.
+   */
+  const mergedSegment = (name, cuts, material = null) => (
+    { id: ++segmentSerial, source: null, name, faces: null, material, cuts });
+
+  /** The cuts a segment is made of: one, unless it is a merge. */
+  const cutsOf = (segment) => segment.cuts || [{
+    source: segment.source,
+    faces: segment.faces,
+    material: segment.material,
+    name: segment.name,
+  }];
 
   /** Everything an edit can change, and everything undo has to put back. */
   const snapshot = () => ({ segments, extras: extraCount });
@@ -1377,16 +1431,18 @@
   /**
    * Which part wears what, for the assignment file.
    *
-   * Only whole parts: a piece of a split has no name to file it under, and the
-   * split itself does not outlive the session. Parts that are not in the scene
-   * as it stands — deleted, or split — keep whatever was saved for them, so
-   * taking a part out for a moment does not forget how it was dressed.
+   * Only whole parts: a piece of a split has no name to file it under, and a
+   * merge is filed under none of the several it came from — neither outlives
+   * the session. Parts that are not in the scene as it stands — deleted, split
+   * or merged away — keep whatever was saved for them, so taking a part out
+   * for a moment does not forget how it was dressed.
    */
   function partMap() {
     if (currentGeometry || !builtPieces) return partAssignments;
     const palette = builtPieces.palette.concat(extraMaterials.slice(0, extraCount));
     const out = Object.assign({}, partAssignments);
     for (const segment of currentSegments()) {
+      if (segment.cuts) continue;
       const part = sceneParts[segment.source];
       if (!part || segment.faces) continue;
       const material = segment.material != null ? palette[segment.material] : null;
@@ -1426,14 +1482,21 @@
   /** What has been done to the scene, for the readout and for the report. */
   function editSummary() {
     if (!edited() || !builtPieces) return null;
+    /* Which segments hold something of each part. A merge is entered against
+     * every part it took a cut from, so a part merged away still counts as
+     * still being in the scene — it is, under another name. */
     const perSource = new Map();
     for (const segment of segments) {
-      if (!perSource.has(segment.source)) perSource.set(segment.source, []);
-      perSource.get(segment.source).push(segment);
+      for (const cut of cutsOf(segment)) {
+        if (!perSource.has(cut.source)) perSource.set(cut.source, []);
+        perSource.get(cut.source).push({ segment, cut });
+      }
     }
     const removed = [];
     const split = [];
     const assigned = segments.filter((segment) => segment.material != null).length;
+    const merged = segments.filter((segment) => segment.cuts);
+    const renamed = segments.filter((segment) => segment.renamed);
     // The models themselves, not their names or their keys: the report holds
     // the same objects, so identity is the one test that cannot drift.
     const removedModels = new Set();
@@ -1443,7 +1506,7 @@
       const here = perSource.get(source) || [];
       const model = sceneParts[source] ? sceneParts[source].model : null;
       const held = here.reduce(
-        (sum, segment) => sum + (segment.faces ? segment.faces.length : piece.triangleCount), 0);
+        (sum, entry) => sum + (entry.cut.faces ? entry.cut.faces.length : piece.triangleCount), 0);
       if (!here.length) {
         removed.push({ name: piece.name, triangles: piece.triangleCount });
         if (model) removedModels.add(model);
@@ -1451,12 +1514,25 @@
       }
       if (here.length > 1) split.push({ name: piece.name, into: here.length });
       if (model && (here.length > 1 || held < piece.triangleCount
-        || here.some((segment) => segment.material != null))) editedModels.add(model);
+        || here.some((entry) => entry.segment.cuts)
+        || here.some((entry) => entry.segment.renamed)
+        || here.some((entry) => entry.segment.material != null))) editedModels.add(model);
     });
-    if (!removed.length && !split.length && !assigned && !extraCount) return null;
+    if (!removed.length && !split.length && !merged.length && !renamed.length
+      && !assigned && !extraCount) {
+      return null;
+    }
     return {
       removed,
       split,
+      merged: merged.map((segment) => ({
+        name: segment.name,
+        from: segment.cuts.length,
+      })),
+      renamed: renamed.map((segment) => ({
+        was: segment.was || (builtPieces.pieces[cutsOf(segment)[0].source] || {}).name || '',
+        name: segment.name,
+      })),
       assigned,
       added: extraMaterials.slice(baseExtras, extraCount).map((material) => material.name),
       removedModels,
@@ -1614,6 +1690,8 @@
     const bits = [];
     if (summary.removed.length) bits.push(`${summary.removed.length} removed`);
     if (summary.split.length) bits.push(`${summary.split.length} split`);
+    if (summary.merged.length) bits.push(`${summary.merged.length} merged`);
+    if (summary.renamed.length) bits.push(`${summary.renamed.length} renamed`);
     if (summary.assigned) bits.push(`${summary.assigned} reassigned`);
     if (summary.added.length) bits.push(`${summary.added.length} new material`
       + (summary.added.length === 1 ? '' : 's'));
@@ -1632,16 +1710,42 @@
     refreshEdited(note);
   }
 
-  function deletePart(index) {
-    const part = partTable[index];
-    if (!part || !part.segment) return;
-    const name = part.name;
-    const triangles = part.triangles;
-    const gone = part.segment;
-    setSelectedPart(-1);
-    applyEdit(currentSegments().filter((segment) => segment !== gone),
-      `Removed ${name} — ${triangles.toLocaleString()} triangles.`);
+  /**
+   * Take parts out of the scene.
+   *
+   * Everything picked goes, not only the last of them: once there is a way to
+   * pick more than one part, a selection is what an edit acts on.
+   */
+  function deleteParts(indices) {
+    const chosen = (indices || [])
+      .map((index) => partTable[index])
+      .filter((part) => part && part.segment);
+    if (!chosen.length) return;
+    const gone = new Set(chosen.map((part) => part.segment));
+    const triangles = chosen.reduce((sum, part) => sum + part.triangles, 0);
+    setSelection([]);
+    applyEdit(currentSegments().filter((segment) => !gone.has(segment)),
+      `Removed ${chosen.length === 1 ? chosen[0].name : `${chosen.length} parts`} — `
+      + `${triangles.toLocaleString()} triangles.`);
   }
+
+  const deletePart = (index) => deleteParts([index]);
+
+  /**
+   * A part as one piece of geometry, with the way back to what it is made of.
+   *
+   * An ordinary part is one cut and the piece is that cut; a merge is several
+   * laid end to end. Either way what comes back can be split, because the
+   * splits read a piece and answer in that piece's own numbering.
+   */
+  const partGeometry = (segment) => FbxEdits.gather(cutsOf(segment),
+    (source) => builtPieces.pieces[source]);
+
+  /** What a list of cuts comes to: a plain part, or a merge of several. */
+  const segmentFor = (name, cuts) => (cuts.length === 1
+    ? newSegment(cuts[0].source, name, cuts[0].faces,
+      cuts[0].material == null ? null : cuts[0].material)
+    : mergedSegment(name, cuts));
 
   /**
    * Cut one part into several.
@@ -1649,22 +1753,27 @@
    * `shells` follows the geometry — triangles that share a vertex stay
    * together, which is how a wheel saved as one mesh comes apart into rim,
    * tyre and hub — and `material` follows the file's own grouping.
+   *
+   * A part that was merged comes apart into the parts it was merged from
+   * instead. That is what taking it apart means for a merge, and it is the
+   * only reading of it that can work: once the triangles are one list, no
+   * amount of looking at the geometry finds the seam again.
    */
   function splitPart(index, by = 'shells') {
     const part = partTable[index];
     if (!part || !part.segment || !builtPieces) return;
-    const source = builtPieces.pieces[part.segment.source];
-    if (!source) return;
-    const piece = FbxEdits.slice(source, part.segment.faces);
+    if (by === 'shells' && part.segment.cuts) { unmergePart(index); return; }
+    const geometry = partGeometry(part.segment);
+    if (!geometry) return;
 
     let groups = [];
     if (by === 'material') {
-      groups = FbxEdits.byMaterial(piece).map(({ slot, faces }) => ({
+      groups = FbxEdits.byMaterial(geometry.piece).map(({ slot, faces }) => ({
         name: `${part.name} · ${nameOfSlot(slot)}`,
         faces,
       }));
     } else {
-      groups = FbxEdits.shells(piece).map((faces, at) => ({
+      groups = FbxEdits.shells(geometry.piece).map((faces, at) => ({
         name: `${part.name} #${at + 1}`,
         faces,
       }));
@@ -1676,11 +1785,11 @@
       return;
     }
 
-    // The lists come back as triangles of the piece on screen; the segment
-    // keeps them as triangles of the part it was cut from, so a split of a
-    // split still points at the one mesh underneath.
-    const made = groups.map((group) => newSegment(
-      part.segment.source, group.name, FbxEdits.through(part.segment.faces, group.faces)));
+    // The lists come back as triangles of the piece on screen; a segment keeps
+    // them as triangles of the parts they were cut from, so a split of a split
+    // still points at the one mesh underneath.
+    const made = groups.map((group) =>
+      segmentFor(group.name, FbxEdits.apart(geometry, group.faces)));
     const next = [];
     for (const segment of currentSegments()) {
       if (segment === part.segment) next.push(...made);
@@ -1690,6 +1799,127 @@
       + `${by === 'material' ? 'materials' : 'pieces'}.`);
     // Leave the largest of them picked, so it is clear where the part went.
     setSelectedPart(partTable.findIndex((entry) => entry.segment === made[0]));
+  }
+
+  /**
+   * Several parts as one.
+   *
+   * The inverse of a split, and it reaches further than one: a split can only
+   * give back pieces of the mesh it cut, while a merge joins parts the file
+   * never had together. Nothing moves — what is on screen is already in world
+   * space, so the join is a copy of triangles that already agree — and nothing
+   * is welded: two parts that meet keep both their surfaces.
+   *
+   * What it costs is the two things a part gets from the node that placed it.
+   * A merge is filed under none of them, so the assignment does not remember
+   * what it wears; and it is placed by none of them, so a clip that moved one
+   * of the parts it was made of no longer reaches it. The second is said in
+   * the status where a clip is on, since that is when it shows.
+   */
+  function mergeParts(indices) {
+    const chosen = (indices || [])
+      .map((index) => partTable[index])
+      .filter((part) => part && part.segment);
+    if (!builtPieces) return;
+    /* Saying so rather than doing nothing. A merge is the one edit here that
+     * needs more than the part under the mouse, and the way to pick a second
+     * one is a held key — which nothing on screen would otherwise mention. */
+    if (chosen.length < 2) {
+      setStatus(chosen.length
+        ? `${chosen[0].name} is the only part picked — ctrl-click another to `
+          + 'merge it with this one.'
+        : 'Nothing is picked — click a part, then ctrl-click another to merge them.',
+      'warn');
+      return;
+    }
+    // Cut by cut, so merging a merge is a merge of everything underneath
+    // rather than a merge holding a merge: what a cut is stays flat.
+    const cuts = chosen.flatMap((part) => cutsOf(part.segment));
+    const name = `${chosen[0].name} + ${chosen.length - 1}`;
+    const merged = mergedSegment(name, cuts);
+    const gone = new Set(chosen.map((part) => part.segment));
+    const next = [];
+    for (const segment of currentSegments()) {
+      if (!gone.has(segment)) next.push(segment);
+      // In the place the first of them held, so the list keeps its order.
+      else if (segment === chosen[0].segment) next.push(merged);
+    }
+    const triangles = chosen.reduce((sum, part) => sum + part.triangles, 0);
+    applyEdit(next, `Merged ${chosen.length} parts into ${name} — `
+      + `${triangles.toLocaleString()} triangles.`
+      + (clipWorn ? ' A merge is placed by no one node, so the clip that is on'
+        + ' no longer moves it.' : ''));
+    setSelectedPart(partTable.findIndex((entry) => entry.segment === merged));
+  }
+
+  /** Put a merged part back into the parts it was made of. */
+  function unmergePart(index) {
+    const part = partTable[index];
+    if (!part || !part.segment || !part.segment.cuts) return;
+    // Each cut kept the name it went by and what it was wearing, so what comes
+    // out is what went in — not a numbered set of pieces.
+    const made = part.segment.cuts.map((cut) =>
+      newSegment(cut.source, cut.name, cut.faces, cut.material));
+    const next = [];
+    for (const segment of currentSegments()) {
+      if (segment === part.segment) next.push(...made);
+      else next.push(segment);
+    }
+    applyEdit(next, `${part.name} put back into ${made.length} parts.`);
+    setSelection(made
+      .map((segment) => partTable.findIndex((entry) => entry.segment === segment))
+      .filter((at) => at >= 0));
+  }
+
+  /**
+   * Call a part something else.
+   *
+   * The name belongs to the segment and not to the file: nothing here rewrites
+   * the record the model was read from, and the way back is Ctrl+Z like any
+   * other edit. What it does reach is the export, which writes the new name on
+   * the node — and that is the point of it, since a name is what a car's own
+   * config, the animations beside it and the game itself look a part up by.
+   *
+   * Cleared, it goes back to whatever it was called before: the file's name for
+   * a whole part, and for a piece of a split the numbered one it was given.
+   */
+  function renamePart(index, value) {
+    const part = partTable[index];
+    if (!part || !part.segment) return;
+    const wanted = String(value == null ? '' : value).trim().slice(0, 120);
+    // Typed and left as it was found is not an edit; put the field back in case
+    // it was only whitespace that differed.
+    if (wanted === part.name) { setSelectedPart(index); return; }
+
+    const was = part.segment;
+    const made = { ...was };
+    if (wanted) {
+      // What it was called before, so that clearing the field can give it back.
+      if (!made.renamed) made.was = was.name === undefined ? null : was.name;
+      made.name = wanted;
+      made.renamed = true;
+    } else {
+      made.name = made.renamed ? (made.was === undefined ? null : made.was) : null;
+      delete made.renamed;
+      delete made.was;
+    }
+    const next = currentSegments().map((segment) => (segment === was ? made : segment));
+
+    /* Two things worth saying while saying the rename. A name is how a part is
+     * found by everything downstream, so two parts sharing one is worth
+     * knowing; and a piece of a split has no node of its own to carry a name
+     * out on, since the pieces go out as one mesh under the node they were cut
+     * from. */
+    const clash = wanted && partTable.some((entry, at) => at !== index && entry.name === wanted);
+    const shared = wanted && !was.cuts
+      && currentSegments().filter((one) => !one.cuts && one.source === was.source).length > 1;
+    applyEdit(next, (wanted
+      ? `${part.name} is now called ${wanted}.`
+      : `${part.name} goes back to ${made.name || 'the name the file gave it'}.`)
+      + (clash ? ' Another part is called that too.' : '')
+      + (shared ? ' It is one piece of a split, so the export keeps the file’s'
+        + ' name on the node the pieces share.' : ''));
+    setSelectedPart(partTable.findIndex((entry) => entry.segment === made));
   }
 
   /**
@@ -1837,11 +2067,36 @@
   function updateEditControls() {
     const part = selectedPart >= 0 ? partTable[selectedPart] : null;
     const splittable = !!(part && part.segment && builtPieces);
+    /* Offered from the first part picked rather than the second, though it
+     * takes two. A control that is dead until a gesture nobody has been told
+     * about is one that reads as broken: pressed with one part picked it says
+     * what the second would take, which is the only place that gets said. */
+    const mergeable = selectedParts.length > 0 && !!builtPieces
+      && selectedParts.every((index) => partTable[index] && partTable[index].segment);
+    dom.partMerge.disabled = !mergeable;
+    dom.partMerge.title = selectedParts.length > 1
+      ? `Join the ${selectedParts.length} picked parts into one (J)`
+      : 'Join several parts into one — ctrl-click another part to pick it too (J)';
+    /* A merged part comes apart into what it was made of rather than into
+     * pieces of itself, and the button says which of the two it is about to
+     * do — the edit is not the same one under a different name. */
+    const joined = !!(part && part.segment && part.segment.cuts);
+    dom.partSplit.textContent = joined ? 'unmerge' : 'split';
+    dom.partSplit.title = joined
+      ? 'Put this part back into the parts it was merged from (S)'
+      : 'Cut this part into the loose pieces it is made of (S)';
     dom.partSplit.disabled = !splittable;
     dom.partSplitMaterial.disabled = !splittable
       || (part.materials || []).length < 2;
     dom.partDelete.disabled = !part;
     dom.partMaterial.disabled = !splittable;
+    /* One part at a time has a name; several picked have a count instead. A
+     * field that will not take a word is worth a reason, since the way out of
+     * it — click one part on its own — is not what a dead box suggests. */
+    dom.partName.disabled = !part || selectedParts.length > 1;
+    dom.partName.title = selectedParts.length > 1
+      ? `${selectedParts.length} parts are picked — click one on its own to rename it`
+      : 'What this part is called — Enter to keep it, Escape to leave it';
     fillMaterialChoices(part);
     dom.restoreAll.hidden = !edited() && !history.past.length;
     dom.restoreAll.disabled = !edited();
@@ -3317,9 +3572,16 @@
      * on the screen rather than what was in the file before it was read. */
     const gone = new Set((partTable || [])
       .filter((part) => part.hidden).map((part) => part.segment));
+    /* A merge is not filed under any of the parts it took from, and that is
+     * what makes the sums work out: a part every one of whose triangles went
+     * into a merge has no entry left here, so it is written as deleted — which
+     * it is, as a part. What is left of a part that was split before it was
+     * merged is still its own, and still goes out under its own node. */
     const kept = new Map();
+    const merges = [];
     for (const segment of currentSegments()) {
       if (gone.has(segment)) continue;
+      if (segment.cuts) { merges.push(segment); continue; }
       const here = kept.get(segment.source) || [];
       here.push(segment);
       kept.set(segment.source, here);
@@ -3367,15 +3629,20 @@
       if (faces === undefined) return -1;         // deleted
       const here = kept.get(index) || [];
       const geometric = FbxTransform.geometricMatrix(part.properties);
-      // Keyed by what would actually be written: the geometry, the materials
-      // by name — the exporter folds same-named materials into one anyway —
-      // the geometric offset that gets baked in, and what any edit left of the
-      // part. Four wheels cut from one mesh share all of that, so they share a
-      // mesh; a wheel cut down, or repainted, no longer does.
+      /* Keyed by what would actually be written: the geometry, the materials
+       * the part wears, the geometric offset that gets baked in, and what any
+       * edit left of the part. Four wheels cut from one mesh share all of
+       * that, so they share a mesh; a wheel cut down, or repainted, no longer
+       * does.
+       *
+       * The materials by their own ids and not by their names. A name is not
+       * an identity — a 3ds Max scene can call every material in a car after
+       * the car — and two parts of one geometry wearing two materials that
+       * merely share a name are two meshes, not one. */
       const touched = here.some((segment) => segment.faces || segment.material != null);
       const key = [
         objectIndex.keyOf(part.geometry),
-        part.materials.map((material) => material.displayName).join(','),
+        part.materials.map((material) => material.uid).join(','),
         geometric ? geometric.join(',') : '',
         subdivisionLevel,
         touched ? here.map((segment) => segment.id).join('+') : 'all',
@@ -3462,6 +3729,62 @@
       return at;
     };
 
+    /**
+     * A merged part as one mesh, in world space.
+     *
+     * Every other mesh here is rebuilt from the file's own record and written
+     * in its node's local space, which is what lets four wheels cut from one
+     * mesh share it. A merge has no such node — its triangles came from
+     * several — so it is written as it is drawn instead: taken from the pieces
+     * already built, which are in world space, and hung at the root under an
+     * identity transform. That is the whole of what a merge costs an export.
+     */
+    const mergedMesh = (segment) => {
+      const cut = [];
+      for (const piece of segment.cuts) {
+        const source = builtPieces && builtPieces.pieces[piece.source];
+        if (!source) continue;
+        let slice = FbxEdits.slice(source, piece.faces);
+        if (!slice.triangleCount) continue;
+        const worn = segment.material != null ? segment.material : piece.material;
+        if (worn != null && currentPalette[worn]) slice = FbxEdits.paint(slice, worn);
+        cut.push(slice);
+      }
+      if (!cut.length) return -1;
+      const joined = cut.length === 1 ? cut[0] : FbxEdits.join(cut);
+      /* The slots on those triangles are the scene's, and a mesh carries a
+       * palette of its own. So what it actually uses is gathered, in the order
+       * it is met, and the triangles are pointed at that. */
+      const local = new Map();
+      const palette = [];
+      const materials = new Float32Array(joined.materials.length);
+      for (let i = 0; i < joined.materials.length; i++) {
+        const slot = Math.round(joined.materials[i]);
+        if (!local.has(slot)) {
+          const entry = currentPalette[slot] || palette[0] || currentPalette[0];
+          if (!entry) { local.set(slot, 0); } else {
+            local.set(slot, palette.length);
+            palette.push(entry);
+          }
+        }
+        materials[i] = local.get(slot);
+      }
+      const at = meshes.length;
+      meshes.push({
+        name: segment.name || 'merged',
+        mesh: {
+          triangleCount: joined.triangleCount,
+          hasUv: joined.hasUv,
+          positions: joined.positions,
+          normals: joined.normals,
+          uvs: joined.uvs,
+          materials,
+        },
+        palette,
+      });
+      return at;
+    };
+
     // A node for every model, whether or not it holds a mesh: a rig or a pivot
     // is where its children hang from.
     const nodes = new Map();
@@ -3473,11 +3796,23 @@
         children: [],
       });
     }
+    const renames = [];
     sceneParts.forEach((part, index) => {
       const node = nodes.get(part.key);
       if (!node) return;
       const at = meshFor(part, index);
       if (at >= 0) node.mesh = at;
+      /* A part renamed here is renamed in what goes out — but only where the
+       * node still stands for one part. The pieces of a split share the node
+       * they were cut from and go out as one mesh under it, so there is one
+       * name to be had between them and the file's is the only one that can
+       * speak for all of them. A name a split gave itself is not a rename and
+       * is not written: nobody asked for it. */
+      const here = kept.get(index) || [];
+      if (at >= 0 && here.length === 1 && here[0].renamed && here[0].name) {
+        renames.push(`${node.name} → ${here[0].name}`);
+        node.name = here[0].name;
+      }
     });
 
     const roots = [];
@@ -3494,7 +3829,20 @@
       node.children = node.children.filter(keep);
       return node.mesh !== null || node.children.length > 0;
     };
-    return { meshes, nodes: roots.filter(keep) };
+    // The merges go on the end, one root node each. Their geometry is already
+    // where the file's own placement put it, so the node adds nothing.
+    const joined = [];
+    for (const segment of merges) {
+      const at = mergedMesh(segment);
+      if (at < 0) continue;
+      joined.push({
+        name: segment.name || 'merged',
+        matrix: FbxTransform.identity(),
+        mesh: at,
+        children: [],
+      });
+    }
+    return { meshes, nodes: roots.filter(keep).concat(joined), renamed: renames };
   }
 
   /**
@@ -3551,17 +3899,23 @@
     // not a removal; it is listed separately, since the name is the key the
     // game files paint and colour charts against.
     const materials = named('Material').filter((name) => !written.has(shownMaterial(name)));
-    const nodes = named('Model').filter((name) => !placed.has(name));
+    /* And a renamed part is the same story told about a node. Its old name is
+     * not in what went out, and calling that a dropped node would be a lie
+     * about what became of it. */
+    const wasCalled = new Set(renamedNodes.map((entry) => entry.split(' → ')[0]));
+    const nodes = named('Model')
+      .filter((name) => !placed.has(name) && !wasCalled.has(name));
     const renamed = Object.entries(materialOverrides)
       .filter(([origin, set]) => typeof set.name === 'string' && set.name
         && set.name !== origin && written.has(set.name))
-      .map(([origin, set]) => `${origin} → ${set.name}`);
+      .map(([origin, set]) => `${origin} → ${set.name}`)
+      .concat(renamedNodes);
     const dropped = { materials, nodes, renamed, maps: maps || [] };
     if (materials.length || nodes.length || renamed.length || dropped.maps.length) {
       console.info('glTF export:'
         + (materials.length ? `\n  ${materials.length} material(s) dropped: ${materials.join(', ')}` : '')
         + (nodes.length ? `\n  ${nodes.length} node(s) dropped: ${nodes.join(', ')}` : '')
-        + (renamed.length ? `\n  ${renamed.length} material(s) renamed: ${renamed.join(', ')}` : '')
+        + (renamed.length ? `\n  ${renamed.length} renamed: ${renamed.join(', ')}` : '')
         + (dropped.maps.length ? `\n  ${dropped.maps.length} map(s) named but not supplied, so `
           + `the factors beside them now stand alone: ${dropped.maps.join(', ')}` : ''));
     }
@@ -3624,6 +3978,9 @@
           nodes: [{ name: stem, matrix: FbxTransform.identity(), mesh: 0, children: [] }],
         }
         : exportScene();
+      // Which nodes went out under a name given here, so the report can tell a
+      // rename from a removal.
+      renamedNodes = scene.renamed || [];
       const common = {
         name: stem,
         meshes: scene.meshes,
@@ -3715,34 +4072,81 @@
   }
 
   /**
-   * Say which part the mouse picked, and pick it out on the model.
+   * Say which parts the mouse has picked, and pick them out on the model.
    *
    * A part is one model's mesh: what the file calls a part, not a material and
-   * not a triangle. -1 is nothing selected.
+   * not a triangle. Several can be picked at once, because merging them is an
+   * edit over more than one — the last one picked is the one the readout
+   * describes and the one a single-part edit acts on. An empty list is nothing
+   * selected.
    */
-  function setSelectedPart(index) {
-    const part = index >= 0 ? partTable[index] : null;
-    selectedPart = part ? index : -1;
-    if (viewer) viewer.setSelectedPart(selectedPart);
-    if (!part) {
+  function setSelection(indices) {
+    const seen = new Set();
+    selectedParts = indices.filter((index) => {
+      if (!Number.isInteger(index) || index < 0 || index >= partTable.length) return false;
+      if (seen.has(index)) return false;
+      seen.add(index);
+      return true;
+    });
+    selectedPart = selectedParts.length ? selectedParts[selectedParts.length - 1] : -1;
+    if (viewer) viewer.setSelectedParts(selectedParts);
+    if (selectedPart < 0) {
       dom.partInfo.hidden = true;
-      dom.partName.textContent = '';
+      dom.partName.value = '';
+      dom.partDetail.textContent = '';
+      updateEditControls();
+      return;
+    }
+    // Exporters write names like a filing system; show enough to recognise the
+    // part and keep the whole of it for the tooltip.
+    const shorten = (text) => (text.length > 44 ? `${text.slice(0, 43)}…` : text);
+    const part = partTable[selectedPart];
+    /* The field is the name, so it holds the name and nothing else — and it
+     * holds the whole of it, however long, because what is in it is what will
+     * be kept if it is typed into. Only the line beside it is shortened. */
+    const nameless = part.name === UNNAMED;
+    dom.partName.value = nameless ? '' : part.name;
+    dom.partName.placeholder = nameless ? `${UNNAMED} — type a name` : '';
+    if (selectedParts.length > 1) {
+      const chosen = selectedParts.map((index) => partTable[index]);
+      const triangles = chosen.reduce((sum, entry) => sum + entry.triangles, 0);
+      dom.partDetail.textContent = `and ${chosen.length - 1} more · `
+        + `${triangles.toLocaleString()} triangles picked · `
+        + 'click one part on its own to rename it';
+      dom.partDetail.title = chosen.map((entry) => entry.name).join('\n');
+      dom.partInfo.hidden = false;
       updateEditControls();
       return;
     }
     const size = [0, 1, 2].map((k) => part.max[k] - part.min[k]);
     const materials = (part.materials || []).filter(Boolean).map(shownMaterial);
-    // Exporters write names like a filing system; show enough to recognise the
-    // part and keep the whole of it for the tooltip.
-    const shorten = (text) => (text.length > 44 ? `${text.slice(0, 43)}…` : text);
-    dom.partName.textContent = `${shorten(part.name)} · `
-      + `${part.triangles.toLocaleString()} triangles · `
+    dom.partDetail.textContent = `${part.triangles.toLocaleString()} triangles · `
       + `${size.map((v) => (Math.abs(v) >= 1 ? v.toFixed(1) : v.toFixed(3))).join(' × ')} units`
       + (materials.length ? ` · ${shorten(materials.slice(0, 2).join(', '))}` : '');
-    dom.partName.title = part.name
-      + (materials.length ? `\n${materials.join(', ')}` : '');
+    dom.partDetail.title = materials.join(', ');
     dom.partInfo.hidden = false;
     updateEditControls();
+  }
+
+  /** Pick one part and nothing else, or -1 for nothing at all. */
+  function setSelectedPart(index) {
+    setSelection(index >= 0 ? [index] : []);
+  }
+
+  /**
+   * Add a part to what is picked, or take it back out.
+   *
+   * What a modified click does, and the only way to reach a merge: there is no
+   * list of parts to tick, so the model itself is the list.
+   */
+  function togglePart(index) {
+    if (!Number.isInteger(index) || index < 0) {
+      setSelection([]);
+      return;
+    }
+    setSelection(selectedParts.includes(index)
+      ? selectedParts.filter((entry) => entry !== index)
+      : [...selectedParts, index]);
   }
 
   /** Mark on the model whichever material the pointer or the open row names. */
@@ -5583,7 +5987,18 @@
       if (!from || event.button !== 0) return;
       if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > 4) return;
       const box = dom.canvas.getBoundingClientRect();
-      setSelectedPart(viewer.pickPart(event.clientX - box.left, event.clientY - box.top));
+      const picked = viewer.pickPart(event.clientX - box.left, event.clientY - box.top);
+      /* Ctrl adds to what is picked rather than replacing it, which is how a
+       * merge is asked for: the model is the list of parts.
+       *
+       * Ctrl and not shift, though shift is the obvious second choice: shift
+       * and the pointer is already how the camera is panned, and a pan that
+       * happens to end where it started is a click. Sharing the key meant
+       * panning quietly picked a second part, and a second part picked is a
+       * part that can no longer be renamed — a control going dead for a reason
+       * nothing on screen mentions. */
+      if (event.ctrlKey || event.metaKey) togglePart(picked);
+      else setSelectedPart(picked);
     });
     dom.partMaterial.addEventListener('change', () => {
       const chosen = dom.partMaterial.value;
@@ -5594,7 +6009,21 @@
     });
     dom.partSplit.addEventListener('click', () => splitPart(selectedPart, 'shells'));
     dom.partSplitMaterial.addEventListener('click', () => splitPart(selectedPart, 'material'));
-    dom.partDelete.addEventListener('click', () => deletePart(selectedPart));
+    /* Taken when the field is finished with, not letter by letter: the scene
+     * is rebuilt around the new name, and rebuilding it under a half-typed one
+     * would take the field away mid-word. Escape puts back what was there. */
+    dom.partName.addEventListener('change', () => {
+      if (selectedPart >= 0) renamePart(selectedPart, dom.partName.value);
+    });
+    dom.partName.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') dom.partName.blur();
+      else if (event.key === 'Escape') {
+        dom.partName.value = selectedPart >= 0 ? partTable[selectedPart].name : '';
+        dom.partName.blur();
+      }
+    });
+    dom.partMerge.addEventListener('click', () => mergeParts(selectedParts));
+    dom.partDelete.addEventListener('click', () => deleteParts(selectedParts));
     dom.restoreAll.addEventListener('click', restoreAll);
 
     document.addEventListener('keydown', (event) => {
@@ -5611,12 +6040,13 @@
         }
         return;
       }
-      if (event.key === 'Escape' && selectedPart >= 0) { setSelectedPart(-1); return; }
+      if (event.key === 'Escape' && selectedParts.length) { setSelection([]); return; }
       if (selectedPart < 0) return;
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
-        deletePart(selectedPart);
-      } else if (key === 's') splitPart(selectedPart, 'shells');
+        deleteParts(selectedParts);
+      } else if (key === 'j') mergeParts(selectedParts);
+      else if (key === 's') splitPart(selectedPart, 'shells');
       else if (key === 'm') splitPart(selectedPart, 'material');
     });
 
@@ -5715,11 +6145,18 @@
       //: other on whichever car is loaded. See `bakeBothWays`.
       bakeBothWays,
       get selectedPart() { return selectedPart; },
+      get selectedParts() { return selectedParts.slice(); },
       selectPart: setSelectedPart,
+      selectParts: setSelection,
+      togglePart,
       get edits() { return editSummary(); },
       get segments() { return currentSegments(); },
       deletePart,
+      deleteParts,
+      renamePart,
       splitPart,
+      mergeParts,
+      unmergePart,
       assignMaterial,
       unassignMaterial,
       addMaterial,

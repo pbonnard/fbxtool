@@ -462,11 +462,25 @@ const FbxGltf = (function () {
       // name a texture it cannot sample. With no texture there is nothing to
       // tell the two apart, so there is only ever one.
       const textured = withUv && wearsTextures(entry);
-      const key = `${entry.name}|${textured ? 'uv' : 'flat'}`;
+      const made = material(entry, textured ? slotsFor(entry) : null,
+        scene.acShaders === true);
+      /* Keyed by what the material is and not by what it is called. A name is
+       * not an identity: a 3ds Max scene can name every material in a car
+       * after the car — a Corona paint, its leathers and its chrome all filed
+       * under one name, differing only in what they look like — and folding
+       * those together writes the whole car in one colour. Which is what the
+       * file says, but only if a name is mistaken for a material.
+       *
+       * What is compared is the written form, so nothing is lost by it: two
+       * entries that would produce the same JSON are still written once, which
+       * is the whole of what the folding was for. Building the material to key
+       * on it costs nothing either — the images, textures and samplers it asks
+       * for are deduplicated under keys of their own, so asking twice does not
+       * write anything twice. */
+      const key = `${textured ? 'uv' : 'flat'}|${JSON.stringify(made)}`;
       if (materialIndex.has(key)) return materialIndex.get(key);
       const index = json.materials.length;
-      json.materials.push(material(entry, textured ? slotsFor(entry) : null,
-        scene.acShaders === true));
+      json.materials.push(made);
       materialIndex.set(key, index);
       return index;
     };
