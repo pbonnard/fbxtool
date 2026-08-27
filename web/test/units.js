@@ -289,6 +289,37 @@ check('a plain stated reflection index is unaffected by any of this',
   && near(FbxAnalyze.materialAppearance(
     { DiffuseColor: [0, 0, 0], SpecularColor: [1, 1, 1], ReflectionIor: 8.0 })
     .specular[0], 0.6049, 1e-3));
+/* VRayCarPaint has no shininess exponent a Phong reader could stand in for
+ * — a clear coat is not a highlight — and 3ds Max's own FBX exporter writes
+ * one anyway, close to nought. A Mercedes GLE63's own body states exactly
+ * this: `ShininessExponent: 1` reads as a roughness of 0.9, close enough to
+ * a wall that the paint scatters the whole room across itself rather than
+ * showing a coat's own sharp reflection. */
+console.log('\nanalyze: a glossiness standing in for a roughness');
+check('an unread shininess exponent alone is nearly a wall',
+  near(FbxAnalyze.materialAppearance({ ShininessExponent: 1 }).roughness, 0.904, 1e-3));
+check('a car paint\'s own coat glossiness is read instead, and is glossy',
+  FbxAnalyze.materialAppearance({
+    ShininessExponent: 1,
+    '3dsMax|VRayCarPaint parameters|base_glossiness': 0.6,
+    '3dsMax|VRayCarPaint parameters|coat_glossiness': 1.0,
+  }).roughness === 0.05);
+check('the coat is what is seen, ahead of the base underneath it',
+  near(FbxAnalyze.materialAppearance({
+    '3dsMax|VRayCarPaint parameters|base_glossiness': 0.2,
+    '3dsMax|VRayCarPaint parameters|coat_glossiness': 0.9,
+  }).roughness, 0.1, 1e-6));
+check('a plain VRayMtl\'s own reflection glossiness is read the same way',
+  near(FbxAnalyze.materialAppearance({
+    ShininessExponent: 1024,
+    '3dsMax|basic|reflection_glossiness': 0.9,
+  }).roughness, 0.1, 1e-6));
+check('a stated PBR roughness still outranks any of this',
+  FbxAnalyze.materialAppearance({
+    '3dsMax|main|roughness': 0.3,
+    '3dsMax|VRayCarPaint parameters|coat_glossiness': 1.0,
+  }).roughness === 0.3);
+
 check('a scalar colour is spread across the channels',
   nearAll(FbxAnalyze.materialAppearance({ DiffuseColor: 0.5 }).colour, [0.5, 0.5, 0.5]));
 check('a mirror is still given some roughness',

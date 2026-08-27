@@ -367,6 +367,38 @@ const FbxAnalyze = (function () {
   }
 
   /**
+   * The most visible glossiness a VRayMtl or a VRayCarPaint states, read
+   * where nothing states a roughness in the terms already read above.
+   *
+   * Glossiness runs the other way round from roughness — 1 is a mirror and
+   * 0 is a wall — so this is `1 - glossiness` rather than the number itself.
+   * A car's own paint is VRayCarPaint, which has no shininess exponent a
+   * Phong reader could stand in for at all; 3ds Max's own FBX exporter
+   * writes one anyway, close to nought, and read as an ordinary highlight
+   * the paint comes back rough enough to scatter the whole room across it —
+   * which is the whole of what a washed-out car turns out to be.
+   *
+   * A coat over a base is the paint's whole point, so the coat's own
+   * glossiness is what is actually seen and is read first — ahead of a
+   * plain VRayMtl's reflection, which is itself ahead of the highlight alone
+   * and of a VRayCarPaint's base underneath its own coat.
+   */
+  const GLOSSINESS_PRIORITY = [
+    'coatglossiness', 'reflectionglossiness', 'hilightglossiness',
+    'baseglossiness', 'glossiness',
+  ];
+  function vrayRoughness(source) {
+    for (const wanted of GLOSSINESS_PRIORITY) {
+      for (const key of Object.keys(source)) {
+        if (plainName(key) !== wanted) continue;
+        const v = Number(Array.isArray(source[key]) ? source[key][0] : source[key]);
+        if (Number.isFinite(v)) return 1 - v;
+      }
+    }
+    return null;
+  }
+
+  /**
    * How much a reflection with no Fresnel curve at all actually returns.
    *
    * `reflection_fresnel: 0` switches a VRayMtl's or a CoronaMtl's Fresnel
@@ -629,9 +661,10 @@ const FbxAnalyze = (function () {
 
     const shininess = number(source.ShininessExponent, number(source.Shininess, 20));
     const stated = pbr.roughness !== undefined ? scalar(pbr.roughness) : null;
+    const glossRoughness = stated === null ? vrayRoughness(source) : null;
     // Clamped away from a perfect mirror, which no shading model handles well.
     const roughness = clamp(stated !== null ? stated
-      : fromShininess(shininess), 0.05, 1);
+      : (glossRoughness !== null ? glossRoughness : fromShininess(shininess)), 0.05, 1);
 
     /* How much of the sun's highlight the surface takes, and how tight.
      *
