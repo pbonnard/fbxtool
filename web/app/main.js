@@ -2944,6 +2944,42 @@
   }
 
   /**
+   * Whether a decoded image is actually meant to be seen through, read texel
+   * by texel rather than asked of its format.
+   *
+   * A PNG's header only says an alpha channel could be there — colour type 6
+   * is what a DDS-to-PNG conversion writes for every picture regardless of
+   * what is in it, so an Assetto Corsa diffuse map routinely carries one at
+   * 255 throughout. Taken at the header's word, a whole car turns up drawn
+   * `BLEND` and, undrawn in the depth buffer, shows every panel through every
+   * other. Only a channel actually in use is worth that.
+   *
+   * Actually in use is not the same as `anyAlpha`'s any at all, either. A disc
+   * or an alcantara weave baked with a channel nobody reads settles a few
+   * points under 255 across a stray corner of itself — compression noise
+   * rather than a hole — and a badge or a decal cut into its picture is
+   * neither stray nor a few points off; it is a real span of texels down at
+   * the transparent end. So what is asked here is whether a meaningful share
+   * of the picture is meaningfully below solid, which a decal answers yes to
+   * and a baked channel's grain answers no to.
+   */
+  function realAlpha(image) {
+    if (!image) return false;
+    const pixels = pixelsOf(image) || (() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, canvas.width, canvas.height).data;
+    })();
+    if (!pixels) return false;
+    let low = 0;
+    for (let at = 3; at < pixels.length; at += 4) if (pixels[at] < 250) low++;
+    return low > Math.max(8, pixels.length / 4 / 1000);
+  }
+
+  /**
    * A height map turned into the tangent-space normal map it stands for.
    *
    * A surface raised by a height `h` has the normal `(-dh/du, -dh/dv, 1)`
@@ -2996,7 +3032,10 @@
   }
 
   /**
-   * Whether an image carries transparency of its own.
+   * Whether an image *could* carry transparency of its own, from its header
+   * alone — a channel being there and a channel being used are different
+   * questions, and this answers only the first. A caller that needs the
+   * second reads `realAlpha` behind it.
    *
    * A JPEG has no alpha channel at all. A PNG says so in its header — colour
    * types 4 and 6 carry one — or through a tRNS chunk, which is how a palette
@@ -3448,7 +3487,12 @@
       let image = null;
       const mimeType = bytes && imageType(bytes);
       if (mimeType) {
-        image = { bytes, mimeType, hasAlpha: imageHasAlpha(bytes, mimeType) };
+        // The header only says a channel could be there; only a texel that
+        // actually uses it earns BLEND, so a maybe from the header is
+        // decoded and looked at before it is believed.
+        const hasAlpha = imageHasAlpha(bytes, mimeType)
+          && realAlpha(await decodeTexture(request, suppliedImages));
+        image = { bytes, mimeType, hasAlpha };
       } else {
         const encoded = await encodePng(await decodeTexture(request, suppliedImages));
         if (encoded) {
