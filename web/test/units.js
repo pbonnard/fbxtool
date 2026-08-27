@@ -224,6 +224,71 @@ check('the cap keeps the tint',
 check('a stated metalness is left alone',
   nearAll(FbxAnalyze.materialAppearance({ SpecularColor: [0.9, 0.8, 0.4], Metallic: 1 })
     .specular, [0.9, 0.8, 0.4]));
+
+/* A car built on a VRayMtl or a CoronaMtl before either had a metalness
+ * slider states none at all — every rim, every chrome trim and every mirror
+ * on a Mercedes GLE63 to hand reflects through a Fresnel curve or a flat
+ * multiplier instead, `reflection_metalness` sitting at 0 throughout. Taken
+ * at face value and capped at a dielectric's 16%, the whole car's metal
+ * comes back dull grey plastic. 3ds Max's own exporter carries the Fresnel
+ * reflection into `SpecularColor` alongside the vendor block — the
+ * Mercedes' own rims and chrome both do — so that is what a realistic file
+ * looks like here too. */
+console.log('\nanalyze: a reflection standing in for a metalness slider');
+const rim = {
+  SpecularColor: [0.93, 0.93, 0.93],
+  '3dsMax|basic|diffuse': [0.12, 0.12, 0.12],
+  '3dsMax|basic|reflection': [0.93, 0.93, 0.93],
+  '3dsMax|basic|reflection_fresnel': 1,
+  '3dsMax|basic|reflection_ior': 15,
+  '3dsMax|basic|refraction': [0, 0, 0],
+};
+const rimLook = FbxAnalyze.materialAppearance(rim);
+check('a rim\'s steep reflection index reads as a metal',
+  rimLook.metallic === 1, String(rimLook.metallic));
+check('its diffuse goes to the metal\'s own colour picker, not to black',
+  nearAll(rimLook.colour, [0, 0, 0]));
+check('and it keeps some real shine rather than a dielectric\'s 4%',
+  rimLook.specular[0] > 0.5, String(rimLook.specular[0]));
+
+const chrome = {
+  '3dsMax|basic|diffuse': [0.29, 0.29, 0.29],
+  '3dsMax|basic|reflection': [0.72, 0.72, 0.72],
+  '3dsMax|basic|reflection_fresnel': 0,
+  '3dsMax|basic|reflection_ior': 1.6,
+  '3dsMax|basic|refraction': [0, 0, 0],
+};
+check('a flat reflection with no Fresnel curve reads the same way',
+  FbxAnalyze.materialAppearance(chrome).metallic === 1);
+check('tinted by that flat reflection colour exactly, an index beside it '
+  + 'or not', nearAll(FbxAnalyze.materialAppearance(chrome).specular, [0.72, 0.72, 0.72]));
+
+check('a car-paint shader with no reflection block at all stays a dielectric',
+  FbxAnalyze.materialAppearance({
+    '3dsMax|VRayCarPaint parameters|base_color': [0.2, 0.3, 0.4],
+    '3dsMax|VRayCarPaint parameters|base_reflection': 0.7,
+  }).metallic === 0);
+
+check('a surface that also refracts is glass, not metal, however steep its '
+  + 'reflection index', FbxAnalyze.materialAppearance({
+    SpecularColor: [1, 1, 1],
+    '3dsMax|basic|reflection': [1, 1, 1],
+    '3dsMax|basic|reflection_fresnel': 1,
+    '3dsMax|basic|reflection_ior': 3,
+    '3dsMax|basic|refraction': [0.55, 0.55, 0.55],
+  }).metallic === 0);
+
+check('a file that states its own PBR metalness is never second-guessed',
+  FbxAnalyze.materialAppearance({ ...rim, '3dsMax|main|metalness': 0 }).metallic === 0);
+
+// This must not regress: an ordinary high `ReflectionIor` with no vendor
+// reflection block beside it is still read the way it always was.
+check('a plain stated reflection index is unaffected by any of this',
+  near(FbxAnalyze.materialAppearance(
+    { SpecularColor: [1, 1, 1], ReflectionIor: 999.0 }).specular[0], 0.996, 1e-3)
+  && near(FbxAnalyze.materialAppearance(
+    { DiffuseColor: [0, 0, 0], SpecularColor: [1, 1, 1], ReflectionIor: 8.0 })
+    .specular[0], 0.6049, 1e-3));
 check('a scalar colour is spread across the channels',
   nearAll(FbxAnalyze.materialAppearance({ DiffuseColor: 0.5 }).colour, [0.5, 0.5, 0.5]));
 check('a mirror is still given some roughness',
@@ -283,6 +348,15 @@ check('the underscored spelling is the same slot',
 check('and reflection is still not one of them',
   FbxAnalyze.textureSlot('3dsMax|maps|texmap_reflection') === null
   && FbxAnalyze.textureSlot('3dsMax|maps|texmap_reflectionGlossiness') === null);
+/* A VRayBlendMtl states no maps of its own — a windscreen built this way
+ * layers a `coatMtl` over a `baseMtl` through this, most often a tinted
+ * glass — and the layering itself is not read; standing in for a base
+ * colour is closer than the flat grey nothing here draws it as. */
+check('a VRayBlendMtl\'s own blend stands in for a base colour',
+  FbxAnalyze.textureSlot('3dsMax|VRayBlendMtl parameters|texmap_blend|texmap_blend[0]')
+    === 'baseColor'
+  && FbxAnalyze.textureSlot('3dsMax|VRayBlendMtl parameters|texmap_blend|texmap_blend[2]')
+    === 'baseColor');
 check('a base colour under any of its spellings',
   ['Maya|base_color', '3dsMax|main|base_color', 'Maya|baseColor', 'DiffuseColor']
     .every((name) => FbxAnalyze.drivesBaseColour(name)));

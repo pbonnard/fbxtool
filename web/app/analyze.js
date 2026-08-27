@@ -289,6 +289,15 @@ const FbxAnalyze = (function () {
      * the way through. Accepted under the game's name and under this one, so
      * that a file written here reads back as what it was. */
     ['acMaps', /^(txmaps|acmaps)$/i],
+    /* A VRayBlendMtl layers a coat over a base material rather than stating
+     * one surface's own maps, and what mixes the two is this — most often a
+     * tinted glass or a grime mask. The layering itself is not read: only
+     * `baseMtl`, `coatMtl` and this blend stay as connections nothing here
+     * follows, so a windscreen built this way is read for whichever material
+     * carries the properties directly and drawn with the blend map standing
+     * in for a base colour, which is closer than the flat grey it draws as
+     * with nothing read from it at all. */
+    ['baseColor', /^texmapblend\d*$/i],
   ];
 
   /**
@@ -337,6 +346,46 @@ const FbxAnalyze = (function () {
       if (Number.isFinite(v) && v > 1) return v;
     }
     return null;
+  }
+
+  /* The same two thresholds a kn5's own reflectance is judged against
+   * (`fbxtool/kn5.py`'s `_metalness`): no dielectric reflects past the
+   * first, seventeen per cent, and nothing but a dull conductor — iron,
+   * chromium — sits below the second, fifty. */
+  const DIELECTRIC_CEILING = 0.17;
+  const METAL_FLOOR = 0.5;
+
+  /**
+   * A colour-valued property, matched the way a texture slot is: on the
+   * letters with the vendor prefix and the separators taken out.
+   */
+  function flatColour(source, name) {
+    for (const key of Object.keys(source)) {
+      if (plainName(key) === name && Array.isArray(source[key])) return source[key];
+    }
+    return null;
+  }
+
+  /**
+   * How much a reflection with no Fresnel curve at all actually returns.
+   *
+   * `reflection_fresnel: 0` switches a VRayMtl's or a CoronaMtl's Fresnel
+   * term off entirely, so its `reflection_ior` no longer shapes anything and
+   * its `reflection` colour is drawn at every angle rather than only at a
+   * graze. A chrome stating a flat 0.72 this way means "this is a mirror"
+   * exactly as plainly as a Fresnel-driven one does — capped at a
+   * dielectric's 16% the way an ordinary Phong reflectance is, it comes back
+   * dull grey plastic instead.
+   *
+   * Null off any material that has not switched the curve off, which leaves
+   * it to the ordinary index-driven reading beside this.
+   */
+  function flatReflectance(source) {
+    const fresnelOff = Object.keys(source).some(
+      (key) => plainName(key) === 'reflectionfresnel' && Number(source[key]) === 0);
+    if (!fresnelOff) return null;
+    const tint = flatColour(source, 'reflection');
+    return tint ? { facing: Math.max(...tint.map(Number)), tint } : null;
   }
 
   /**
@@ -487,6 +536,12 @@ const FbxAnalyze = (function () {
     // colour picker offering black for chrome is offering the wrong thing.
     let base = albedo.slice();
     let specularRgb;
+    // A car built before a VRayMtl or a CoronaMtl had a metalness slider
+    // states none at all, and is read here instead for a reflection that
+    // means the same thing — set only inside the branch below, from
+    // whichever reflectance actually shaped `specularRgb`, and read at the
+    // very end where `metallic` is written.
+    let inferredMetal = null;
     if (metalness !== null) {
       const m = clamp(metalness, 0, 1);
       specularRgb = albedo.map((c) => 0.04 * (1 - m) + c * m);
@@ -529,18 +584,43 @@ const FbxAnalyze = (function () {
        * export carries the reflection without it, and that same car's every
        * material states 1.0 — taken at face value the whole of it turns to
        * mirror and a dark blue Ferrari comes out grey. */
-      const ior = reflectionIor(source);
       const peak = Math.max(specularRgb[0], specularRgb[1], specularRgb[2]);
-      if (ior !== null) {
-        const facing = ((ior - 1) / (ior + 1)) ** 2;
+      let facing = null;
+      // A reflection with its Fresnel curve switched off entirely — VRayMtl
+      // and CoronaMtl both allow it — is not judged by an index at all, its
+      // own or the project's: the `reflection` colour it states is what
+      // comes back at every angle, rather than only at a graze, and any
+      // index sitting beside it is left over from before the curve was
+      // switched off. A chrome relying on this instead of an index means it
+      // exactly as plainly.
+      const flat = flatReflectance(source);
+      const ior = flat ? null : reflectionIor(source);
+      if (flat) {
+        facing = flat.facing;
+        specularRgb = vector(flat.tint, specularRgb);
+      } else if (ior !== null) {
+        facing = ((ior - 1) / (ior + 1)) ** 2;
         specularRgb = specularRgb.map((v) => v * facing);
       } else if (source.Metallic === undefined && peak > 0.16) {
         specularRgb = specularRgb.map((v) => v * (0.16 / peak));
       }
+      /* Where that facing reflectance is one nothing but a conductor
+       * reaches, the surface is read as metal after all — a rim's
+       * `reflection_ior` of 15 or a chrome's flat 0.72 with no Fresnel curve
+       * both cross the same seventeen per cent no dielectric passes. Nothing
+       * here is read off a surface that also refracts: light still goes
+       * through a windscreen whatever its reflection states, and no
+       * conductor's does. */
+      const refraction = flatColour(source, 'refraction');
+      const seesThrough = refraction && Math.max(...refraction.map(Number)) > 0.01;
+      if (facing !== null && facing > DIELECTRIC_CEILING && !seesThrough) {
+        inferredMetal = Math.min(1, (facing - DIELECTRIC_CEILING) / (METAL_FLOOR - DIELECTRIC_CEILING));
+        albedo = albedo.map((c) => c * (1 - inferredMetal));
+      }
       // A bare `Metallic` arrives already split — this project's own importers
       // write it that way — so the colour before the split has to be put back
       // together from the two halves it was split into.
-      const stated = number(source.Metallic, 0);
+      const stated = number(source.Metallic, inferredMetal || 0);
       if (stated > 0) {
         base = stated >= 0.999 ? specularRgb.slice()
           : albedo.map((c) => Math.min(c / (1 - stated), 1));
@@ -704,7 +784,7 @@ const FbxAnalyze = (function () {
        * and a file stating both has to get both back. */
       transmission: clamp(number(source.Transmission, 0), 0, 1),
       metallic: metalness !== null ? clamp(metalness, 0, 1)
-        : clamp(number(source.Metallic, 0), 0, 1),
+        : clamp(number(source.Metallic, inferredMetal || 0), 0, 1),
       // How the file itself asked to be blended, where it said so at all — an
       // opacity factor is not the only place transparency lives, and a badge
       // keeps its in the alpha channel of its own texture.
