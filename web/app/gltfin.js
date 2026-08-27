@@ -176,6 +176,7 @@ const FbxGltfIn = (function () {
     'KHR_draco_mesh_compression', 'KHR_texture_basisu', 'KHR_materials_ior',
     'KHR_materials_specular', 'KHR_materials_transmission',
     'KHR_materials_emissive_strength', 'KHR_materials_pbrSpecularGlossiness',
+    'KHR_texture_transform', 'KHR_materials_clearcoat',
   ]);
 
   const COMPONENT_NAMES = {
@@ -377,6 +378,48 @@ const FbxGltfIn = (function () {
     let nextUid = 1000;
     const uid = () => ++nextUid;
 
+    /**
+     * How a map is placed on the surface, where the file moves it.
+     *
+     * `KHR_texture_transform` scales and shifts the coordinates a map is read
+     * at, and a file that uses it means its UVs to be read no other way: this
+     * TVR's body is one 2048 atlas its paint occupies a twentieth of, with
+     * UVs running 0 to 20 across and -39 to -19 down and a scale of 0.05 to
+     * bring them back. Ignored, the atlas tiles twenty times over every panel
+     * and the car comes up in noise rather than in its livery — 2 materials
+     * of its 40, and they are the body and the wing.
+     *
+     * The two spaces differ in which way V runs, and the transform has to be
+     * restated in the one it will be read in rather than copied across. A
+     * coordinate is flipped on the way in, so `v` here is `1 - v` there, and
+     * a scale and offset applied the other way round come out as the same
+     * scale with the offset measured from the far edge.
+     *
+     * A rotation has no such restatement — it would need a matrix where this
+     * carries two pairs of numbers — so one is said to be lost rather than
+     * quietly applied as if it were not there. Said by the caller and not
+     * here: this answers the same map twice, once as it is written and once
+     * as the material's maps are held against one another, and a warning
+     * raised from inside it would arrive twice for the one texture.
+     */
+    function uvTransform(entry) {
+      const stated = ((entry || {}).extensions || {}).KHR_texture_transform;
+      if (!stated) return null;
+      // The extension's own defaults for anything it leaves out, so a
+      // half-written transform moves the map rather than collapsing it into
+      // its first texel.
+      const at = (values, index, fallback) => {
+        const value = Array.isArray(values) ? Number(values[index]) : NaN;
+        return Number.isFinite(value) ? value : fallback;
+      };
+      const sx = at(stated.scale, 0, 1);
+      const sy = at(stated.scale, 1, 1);
+      const ox = at(stated.offset, 0, 0);
+      const oy = at(stated.offset, 1, 0);
+      if (sx === 1 && sy === 1 && ox === 0 && oy === 0) return null;
+      return { scale: [sx, sy], offset: [ox, 1 - oy - sy] };
+    }
+
     /** One glTF texture as the Texture and Video pair an FBX file holds. */
     function emitTexture(entry, property, materialUid) {
       const textureIndex = entry && entry.index;
@@ -399,15 +442,32 @@ const FbxGltfIn = (function () {
       // A sampler it leaves out repeats, which is glTF's own default.
       const sampler = (json.samplers || [])[texture.sampler];
       const wrap = (mode) => I(mode === 33071 ? 1 : 0);
+      const placed = [
+        p70('WrapModeU', 'enum', wrap(sampler && sampler.wrapS)),
+        p70('WrapModeV', 'enum', wrap(sampler && sampler.wrapT)),
+      ];
+      const uv = uvTransform(entry);
+      if (uv) {
+        placed.push(p70('Scaling', 'Vector', D(uv.scale[0]), D(uv.scale[1]), D(1)));
+        placed.push(p70('Translation', 'Vector',
+          D(uv.offset[0]), D(uv.offset[1]), D(0)));
+      }
+      /* And a rotation said to be lost, here, where a texture is written
+       * once — whether or not anything else moved. A transform that only
+       * turns the map round leaves the scale and the offset at the identity,
+       * so it is carried as nothing at all, and a livery read back lying on
+       * its side with the file saying nothing is worse than one lying on its
+       * side with the file saying so. */
+      if (((entry.extensions || {}).KHR_texture_transform || {}).rotation) {
+        warnings.push('a texture is placed with a rotation, which this reader'
+          + ' does not turn round — its scale and offset are read');
+      }
       objects.push(node('Texture', [L(textureUid), S(`${name}${CLASS_SEP}Texture`), S('')], [
         node('Type', [S('TextureVideoClip')]),
         node('Version', [I(202)]),
         node('FileName', [S(filename)]),
         node('RelativeFilename', [S(filename)]),
-        node('Properties70', [], [
-          p70('WrapModeU', 'enum', wrap(sampler && sampler.wrapS)),
-          p70('WrapModeV', 'enum', wrap(sampler && sampler.wrapT)),
-        ]),
+        node('Properties70', [], placed),
       ]));
       const video = [
         node('Type', [S('Clip')]),
@@ -495,6 +555,23 @@ const FbxGltfIn = (function () {
       const emissive = [0, 1, 2].map((k) =>
         (glow[k] || 0) * (typeof glowStrength === 'number' ? glowStrength : 1));
 
+      /* The clear coat over the paint, where the file states one.
+       *
+       * A car's body is two surfaces and not one: a coloured base with a
+       * sharp clear mirror laid over it, and read as the base alone it comes
+       * out as flat plastic. glTF states it in an extension, an FBX in the
+       * `Coat` properties a Physical Material carries, and the reader beyond
+       * this takes it from those — so it is written in their spelling rather
+       * than kept in the extension's.
+       *
+       * The roughness goes back to an exponent the same way every other
+       * roughness here does, so the one reading serves both. */
+      const clearcoat = extensions.KHR_materials_clearcoat || {};
+      const coat = typeof clearcoat.clearcoatFactor === 'number'
+        ? Math.min(Math.max(clearcoat.clearcoatFactor, 0), 1) : 0;
+      const coatRoughness = typeof clearcoat.clearcoatRoughnessFactor === 'number'
+        ? Math.min(Math.max(clearcoat.clearcoatRoughnessFactor, 0), 1) : 0;
+
       const props = [
         p70('DiffuseColor', 'Color', ...diffuse.map(D)),
         /* And that the factors above are read through the pictures rather
@@ -518,6 +595,18 @@ const FbxGltfIn = (function () {
         props.push(p70('AlphaCutoff', 'Number', D(material.alphaCutoff)));
       }
       if (transmission > 0) props.push(p70('Transmission', 'Number', D(transmission)));
+      if (coat > 0) {
+        /* With the index of refraction the coat is defined at beside it. The
+         * extension states how much coat there is and fixes what it reflects
+         * at the 4% of a clear lacquer; the reading beyond this multiplies the
+         * two, and a coat written without the second comes back a mirror —
+         * this TVR's paint states a full coat, and read that way the car is
+         * chrome with a livery somewhere under it. */
+        props.push(p70('CoatColor', 'Color', D(coat), D(coat), D(coat)));
+        props.push(p70('CoatIor', 'Number', D(1.5)));
+        props.push(p70('CoatShininess', 'Number',
+          D(2 / Math.max(coatRoughness ** 4, 1e-6) - 2)));
+      }
       /* And whatever the writer put under `extras`, which is where a material
        * richer than glTF describes keeps the rest of itself.
        *
@@ -574,6 +663,31 @@ const FbxGltfIn = (function () {
       for (const [entry, property] of maps) {
         emitTexture(entry, property, id);
       }
+      /* And whether they agree about where they sit.
+       *
+       * glTF states a placement per map, and what is drawn from here on is one
+       * per material: a surface has one set of coordinates, and the map and
+       * the relief that goes with it have to land on the same texels. Every
+       * writer that states a placement states the same one across a material's
+       * maps — it is the material's own packing, not the map's — so this is
+       * said rather than worked around, and the base colour's is the one that
+       * stands.
+       *
+       * A map that states no placement states the identity, and is counted as
+       * such rather than passed over: a base colour left where it was beside
+       * a normal map scaled to a twentieth is exactly this disagreement, and
+       * it is the worse way round of it — the base colour's is the placement
+       * that stands, so it is the relief that ends up tiled across the panel.
+       * Only a map the material does not wear at all is left out. */
+      const placements = maps.filter(([entry]) => entry).map(([entry]) => {
+        const uv = uvTransform(entry);
+        return uv ? uv.scale.concat(uv.offset).join() : 'identity';
+      });
+      if (new Set(placements).size > 1) {
+        warnings.push(`material ${index} places its maps on their pictures`
+          + ' differently from one another — the placement its base colour'
+          + ' states is the one drawn');
+      }
       return id;
     });
 
@@ -584,7 +698,7 @@ const FbxGltfIn = (function () {
     const meshParts = (json.meshes || []).map((mesh, meshIndex) =>
       (mesh.primitives || []).map((primitive, primitiveIndex) => {
         const mode = primitive.mode === undefined ? 4 : primitive.mode;
-        if (mode !== 4) {
+        if (mode !== 4 && mode !== 1) {
           warnings.push(`mesh ${meshIndex} uses drawing mode ${mode}, which this reader `
             + 'does not turn into polygons');
           return null;
@@ -612,22 +726,39 @@ const FbxGltfIn = (function () {
           indices = new Array(vertexCount);
           for (let i = 0; i < vertexCount; i++) indices[i] = i;
         }
-        if (indices.length < 3) {
+        // A run, as FBX stores it: the last of each face's corners — or, for
+        // a line list, the second point of each segment — is its complement,
+        // which is how a reader tells one run from the next without a count
+        // beside it.
+        const runLength = mode === 1 ? 2 : 3;
+        if (indices.length < runLength) {
           triangleless++;
           return null;
         }
-        // A polygon run, as FBX writes it: the last corner of each triangle
-        // is stored as its complement.
-        const polygons = new Array(indices.length);
-        for (let i = 0; i + 2 < indices.length; i += 3) {
-          polygons[i] = indices[i];
-          polygons[i + 1] = indices[i + 1];
-          polygons[i + 2] = ~indices[i + 2];
+        const runs = new Array(indices.length);
+        for (let i = 0; i + runLength - 1 < indices.length; i += runLength) {
+          for (let j = 0; j < runLength - 1; j++) runs[i + j] = indices[i + j];
+          runs[i + runLength - 1] = ~indices[i + runLength - 1];
+        }
+
+        if (mode === 1) {
+          // LINES has no faces to shade, so there is nothing here beyond the
+          // points themselves: no normals, no UVs, no material layer.
+          const label = mesh.name || `mesh${meshIndex}`;
+          const suffix = (mesh.primitives || []).length > 1 ? `/${primitiveIndex}` : '';
+          const geometryUid = uid();
+          objects.push(node('Geometry',
+            [L(geometryUid), S(`${label}${suffix}${CLASS_SEP}Geometry`), S('Line')], [
+              node('Vertices', [array('d', positions)]),
+              node('PointsIndex', [array('i', runs)]),
+              node('GeometryVersion', [I(124)]),
+            ]));
+          return { geometryUid, material: primitive.material, label: label + suffix };
         }
 
         const geometry = [
           node('Vertices', [array('d', positions)]),
-          node('PolygonVertexIndex', [array('i', polygons)]),
+          node('PolygonVertexIndex', [array('i', runs)]),
           node('GeometryVersion', [I(124)]),
         ];
         const normals = decoded ? decoded.normals
@@ -737,7 +868,7 @@ const FbxGltfIn = (function () {
           : Math.floor(accessorLength(json, (primitive.attributes || {}).POSITION) / 3)
         ) / 3), 0), 0);
 
-    if (triangleless) warnings.push(`${triangleless} primitive(s) held no triangles`);
+    if (triangleless) warnings.push(`${triangleless} primitive(s) held too few indices to draw`);
     if (compressed) {
       warnings.push(`${compressed} mesh part(s) are compressed with Draco and `
         + 'would not decompress, so their geometry is missing');

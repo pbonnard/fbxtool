@@ -17,6 +17,7 @@ const FbxAnalyze = require(path.join(APP, 'analyze.js'));
 const FbxPalette = require(path.join(APP, 'palette.js'));
 const FbxGltf = require(path.join(APP, 'gltf.js'));
 const FbxGltfIn = require(path.join(APP, 'gltfin.js'));
+const FbxObjMerge = require(path.join(APP, 'objmerge.js'));
 const FbxEdits = require(path.join(APP, 'edits.js'));
 const FbxReport = require(path.join(APP, 'report.js'));
 
@@ -235,6 +236,17 @@ check('transparency becomes opacity',
   FbxAnalyze.materialAppearance({ TransparencyFactor: 0.25 }).opacity === 0.75);
 check('opacity is read when transparency is absent',
   FbxAnalyze.materialAppearance({ Opacity: 0.4 }).opacity === 0.4);
+// A Maya export leaves the factor at 1 on every material and puts the
+// transparency in `TransparentColor`, so the factor cannot outrank `Opacity`.
+check('a stated opacity outranks the transparency factor',
+  FbxAnalyze.materialAppearance({ TransparencyFactor: 1, Opacity: 1 }).opacity === 1);
+check('a Maya sheet of glass keeps the opacity it states',
+  FbxAnalyze.materialAppearance({
+    TransparencyFactor: 1, TransparentColor: [0.4545, 0.4545, 0.4545], Opacity: 0.5455,
+  }).opacity === 0.5455);
+// The Mercedes states both and they agree: 1 - 0.749 is the 0.251 it opens with.
+check('a factor and an opacity that agree are read the same either way',
+  FbxAnalyze.materialAppearance({ TransparencyFactor: 0.75, Opacity: 0.25 }).opacity === 0.25);
 
 console.log('\nanalyze: which property carries the base colour');
 check('standard FBX', FbxAnalyze.drivesBaseColour('DiffuseColor'));
@@ -397,6 +409,151 @@ check('and a stray per-cent that is no escape is left as it is', (() => {
     buffers: [{ uri: '100%.bin', byteLength: 4 }],
   })));
   return doc.warnings.some((w) => /100%\.bin/.test(w));
+})());
+
+console.log('\ngltf in: where a map sits on the surface');
+/* A Sketchfab car's body is one atlas its paint occupies a twentieth of, with
+ * UVs running 0 to 20 across it and `KHR_texture_transform` stating the scale
+ * that brings them back. Dropped, the atlas tiles twenty times over every
+ * panel and the car comes up in noise rather than in its livery.
+ *
+ * The two formats run V opposite ways, so the transform cannot be copied
+ * across: a coordinate flipped on the way in wants the same scale with the
+ * offset measured from the far edge. A quarter-scale map shifted a tenth down
+ * the picture is the case that tells the two apart — copied straight it would
+ * come back at 0.1 rather than at 0.65. */
+const placedMap = (transform) => {
+  const doc = FbxGltfIn.parse(new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.0' },
+    images: [{ uri: 'atlas.png' }],
+    textures: [{ source: 0 }],
+    materials: [{
+      name: 'body',
+      pbrMetallicRoughness: {
+        baseColorTexture: transform
+          ? { index: 0, extensions: { KHR_texture_transform: transform } }
+          : { index: 0 },
+      },
+    }],
+  })));
+  const texture = FbxAnalyze.analyze(doc).objects.find((o) => o.nodeType === 'Texture');
+  return FbxAnalyze.uvTransform(FbxAnalyze.properties(texture.node));
+};
+const quarter = placedMap({ scale: [0.25, 0.25], offset: [0.5, 0.1] });
+check('a placed map keeps the scale the file stated',
+  quarter && nearAll(quarter.uvScale, [0.25, 0.25]), show(quarter.uvScale));
+check('and its offset restated the way V runs here',
+  // 1 - 0.1 - 0.25: the same window, measured from the other edge.
+  nearAll(quarter.uvOffset, [0.5, 0.65]), show(quarter.uvOffset));
+check('a map the file does not move states no placement at all',
+  placedMap(null) === null);
+check('nor does one placed at the identity',
+  placedMap({ scale: [1, 1], offset: [0, 0] }) === null);
+check('the twentieth a Sketchfab body states lands the atlas back on the panel', (() => {
+  const placed = placedMap({ scale: [0.05, 0.05], offset: [0, -0.05042261492026667] });
+  /* The TVR's body runs 0 to 20 across the picture and -39 to -19 down it.
+   * Placed, that span is one picture rather than twenty: the panel, once. */
+  const across = (20 - 0) * placed.uvScale[0];
+  const down = ((1 - -19) - (1 - -39)) * placed.uvScale[1];
+  return near(across, 1, 1e-6) && near(Math.abs(down), 1, 1e-6);
+})());
+/* What one material says when it wears the maps named, each placed as stated.
+ * A slot left out is a map the material has not got; a slot named `PLAIN` is
+ * one it has and does not move. */
+const PLAIN = 'plain';
+const wearing = (worn) => {
+  const map = (transform) => (transform === PLAIN
+    ? { index: 0 }
+    : { index: 0, extensions: { KHR_texture_transform: transform } });
+  const material = { name: 'body', pbrMetallicRoughness: {} };
+  if ('base' in worn) material.pbrMetallicRoughness.baseColorTexture = map(worn.base);
+  if ('normal' in worn) material.normalTexture = map(worn.normal);
+  return FbxGltfIn.parse(new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.0' },
+    images: [{ uri: 'atlas.png' }],
+    textures: [{ source: 0 }],
+    materials: [material],
+  }))).warnings;
+};
+const twentieth = { scale: [0.05, 0.05], offset: [0, 0] };
+const half = { scale: [0.5, 0.5], offset: [0, 0] };
+const saidTimes = (list, what) => list.filter((w) => what.test(w)).length;
+
+check('maps placed two different ways are said to disagree',
+  saidTimes(wearing({ base: twentieth, normal: half }), /differently/) === 1);
+check('two maps placed the same way say nothing',
+  saidTimes(wearing({ base: twentieth, normal: twentieth }), /differently/) === 0);
+/* An absent placement is the identity and not the absence of one. This is the
+ * way round of it that actually draws wrong: the base colour's placement is
+ * the one that stands, so a base colour left where it was carries the relief
+ * with it and the normal map tiles twenty times across the panel. */
+check('a map left where it was disagrees with one that was moved',
+  saidTimes(wearing({ base: PLAIN, normal: twentieth }), /differently/) === 1);
+check('and so does the same pair the other way round',
+  saidTimes(wearing({ base: twentieth, normal: PLAIN }), /differently/) === 1);
+check('nor does a placed map with nothing beside it to disagree with',
+  saidTimes(wearing({ base: twentieth }), /differently/) === 0);
+
+/* Said once for the map it is on. A placement is read twice — once as the
+ * texture is written, once as the material's maps are held against one
+ * another — so a warning raised from inside that reading arrives twice for the
+ * one texture, and this reader keeps no set of what it has already said. */
+check('a rotation is said to be lost rather than quietly dropped, once',
+  saidTimes(wearing({ base: { scale: [0.5, 0.5], rotation: 0.5 } }), /rotation/) === 1);
+/* A transform that only turns the map round leaves the scale and the offset at
+ * the identity, so it is carried as nothing at all — which is the case most
+ * worth saying, not the one to pass over. */
+check('including one that turns the map round and does nothing else',
+  saidTimes(wearing({ base: { rotation: 0.5 } }), /rotation/) === 1);
+
+console.log('\ngltf in: the clear coat over the paint');
+/* A car's body is two surfaces: a coloured base with a sharp clear mirror over
+ * it. glTF states how much coat there is and fixes what it reflects at the 4%
+ * of a clear lacquer; this reader keeps the reflectance itself. Read as the
+ * factor alone, a body stating a full coat comes back a mirror — the TVR
+ * states exactly that, and read that way it draws as chrome with a livery
+ * somewhere underneath. */
+const coated = (clearcoat) => {
+  const doc = FbxGltfIn.parse(new TextEncoder().encode(JSON.stringify({
+    asset: { version: '2.0' },
+    materials: [{
+      name: 'paint',
+      pbrMetallicRoughness: { baseColorFactor: [0.1, 0.2, 0.6, 1], roughnessFactor: 0.3 },
+      extensions: clearcoat ? { KHR_materials_clearcoat: clearcoat } : {},
+    }],
+  })));
+  const material = FbxAnalyze.analyze(doc).objects.find((o) => o.nodeType === 'Material');
+  return FbxAnalyze.materialAppearance(FbxAnalyze.properties(material.node));
+};
+const fullCoat = coated({ clearcoatFactor: 1, clearcoatRoughnessFactor: 0.04 });
+check('a full coat reflects what a clear lacquer reflects, not everything',
+  near(fullCoat.coat, 0.04, 1e-9), String(fullCoat.coat));
+check('and keeps how polished the file said it was',
+  // Held at the floor every roughness here is held at, which a coat sits on.
+  near(fullCoat.coatRoughness, 0.05, 1e-6), String(fullCoat.coatRoughness));
+check('half a coat is half of that',
+  near(coated({ clearcoatFactor: 0.5 }).coat, 0.02, 1e-9));
+check('a material with no coat has none', coated(null).coat === 0);
+/* And the one convention the two writers share: a coat leaves here as what it
+ * reflects, with no index of refraction beside it. Written with one — which is
+ * how a 3ds Max Physical Material states the same coat, a tint against an ior
+ * — the two multiply on the way back in, and a lacquer's 4% reads as 0.0016.
+ * A car's paint then loses the sharp mirror that makes it read as paint after
+ * a single trip through this tool. */
+check('a coat written as the reflectance alone reads back as itself',
+  near(FbxAnalyze.materialAppearance({ CoatColor: [0.04, 0.04, 0.04] }).coat, 0.04, 1e-9));
+check('and the pair a Max material states comes to the same 4%',
+  near(FbxAnalyze.materialAppearance({ CoatColor: [1, 1, 1], CoatIor: 1.5 }).coat, 0.04, 1e-9));
+check('so the two must not be written together',
+  near(FbxAnalyze.materialAppearance({ CoatColor: [0.04, 0.04, 0.04], CoatIor: 1.5 }).coat,
+    0.0016, 1e-9));
+check('and a coat written back out is the factor it came in as', (() => {
+  const written = FbxGltf.material({
+    name: 'paint', colour: [0.1, 0.2, 0.6], specular: [0.04, 0.04, 0.04],
+    roughness: 0.3, opacity: 1, coat: fullCoat.coat, coatRoughness: fullCoat.coatRoughness,
+  }, -1);
+  const back = written.extensions.KHR_materials_clearcoat;
+  return near(back.clearcoatFactor, 1, 1e-9) && near(back.clearcoatRoughnessFactor, 0.05, 1e-6);
 })());
 
 console.log('\ngltf in: what the report says the file holds');
@@ -1365,6 +1522,116 @@ check('an empty scene is refused', (() => {
     return /no geometry/.test(error.message);
   }
 })());
+
+console.log('\nobjmerge: fragment detection');
+check('a numbered name splits into its stem and index',
+  JSON.stringify(FbxObjMerge.fragmentKey('model_12.obj')) === JSON.stringify({ stem: 'model', index: 12 }));
+check('a name with no trailing number is not a fragment',
+  FbxObjMerge.fragmentKey('chassis.obj') === null);
+check('a group at or above the threshold is a fragment group', (() => {
+  const names = Array.from({ length: FbxObjMerge.MIN_GROUP }, (_, i) => `model_${i}.obj`);
+  const { fragments, passthrough } = FbxObjMerge.groupFragments(names);
+  return fragments.length === 1 && fragments[0].stem === 'model'
+    && fragments[0].names.join(',') === names.join(',') && passthrough.length === 0;
+})());
+check('a group below the threshold is left as ordinary candidates — two LOD saves, not fragments',
+  (() => {
+    const { fragments, passthrough } = FbxObjMerge.groupFragments(['lod_0.obj', 'lod_1.obj']);
+    return fragments.length === 0 && passthrough.join(',') === 'lod_0.obj,lod_1.obj';
+  })());
+check('a non-.obj file is passed through untouched',
+  FbxObjMerge.groupFragments(['car.fbx']).passthrough.join(',') === 'car.fbx');
+check('index order in the name does not have to match array order', (() => {
+  const shuffled = ['model_3.obj', 'model_1.obj', 'model_0.obj', 'model_2.obj', 'model_4.obj'];
+  const { fragments } = FbxObjMerge.groupFragments(shuffled);
+  return fragments[0].names.join(',') === 'model_0.obj,model_1.obj,model_2.obj,model_3.obj,model_4.obj';
+})());
+
+console.log('\nobjmerge: welding');
+// Two triangles sharing an edge, written the way a per-face-corner dump
+// would — every corner gets a fresh vertex record, including the two the
+// triangles actually share (0,0,0) and (0,1,0).
+const seam = 'o body\n'
+  + 'v 0 0 0\nv 1 0 0\nv 0 1 0\n'  // triangle 1: shares two of these with triangle 2
+  + 'v 0 0 0\nv 0 1 0\nv 1 1 0\n'  // triangle 2
+  + 'f 1 2 3\nf 4 5 6\n';
+const objWelded = FbxObjMerge.weldFragmentText(seam);
+check('exact-duplicate positions weld to one record',
+  (objWelded.match(/^v /gm) || []).length === 4, objWelded);
+check('faces referencing a welded position now share its index', (() => {
+  const faces = objWelded.match(/^f .+$/gm) || [];
+  if (faces.length !== 2) return false;
+  const a = faces[0].split(/\s+/).slice(1).map(Number);
+  const b = faces[1].split(/\s+/).slice(1).map(Number);
+  // Triangle 1's corner 1 (0,0,0) and triangle 2's corner 1 (0,0,0) are the
+  // same point, so they must now be the same index — likewise corner 3 vs 2.
+  return a[0] === b[0] && a[2] === b[1];
+})(), objWelded);
+
+// UVs and normals weld independently of position: two corners at different
+// points can still share a UV or a normal without their positions merging.
+const independent = 'o a\n'
+  + 'v 0 0 0\nv 1 0 0\nv 0 1 0\n'
+  + 'v 5 0 0\nv 6 0 0\nv 5 1 0\n'
+  + 'vt 0 0\nvt 1 0\nvt 0 1\n'
+  + 'f 1/1 2/2 3/3\nf 4/1 5/2 6/3\n';
+const weldedIndep = FbxObjMerge.weldFragmentText(independent);
+check('positions do not weld across genuinely different points',
+  (weldedIndep.match(/^v /gm) || []).length === 6, weldedIndep);
+check('but a repeated UV welds on its own, independent of position',
+  (weldedIndep.match(/^vt /gm) || []).length === 3, weldedIndep);
+
+// A negative (relative) index must resolve against the file's own vertex
+// count before welding collapses that count down.
+const negWeld = 'o a\nv 0 0 0\nv 1 0 0\nv 0 0 0\nf -3 -2 -1\n';
+const weldedNeg = FbxObjMerge.weldFragmentText(negWeld);
+check('a negative index still resolves correctly once its target has been welded away',
+  (weldedNeg.match(/^v /gm) || []).length === 2 && /^f 1 2 1$/m.test(weldedNeg), weldedNeg);
+
+check('welding is not merely lossless-neutral — it actually shrinks a duplicate-heavy fragment',
+  FbxObjMerge.weldFragmentText(seam).match(/^v /gm).length
+    < seam.match(/^v /gm).length);
+
+console.log('\nobjmerge: text merge');
+// Fragment A: a triangle at the origin, three fresh vertices.
+const fragA = 'o part_0\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+// Fragment B: a second triangle — its indices are local to itself (1,2,3),
+// so they must land on 4,5,6 once A's three vertices are counted first.
+const fragB = 'o part_1\nv 10 0 0\nv 11 0 0\nv 10 1 0\nf 1 2 3\n';
+const mergedAB = FbxObjMerge.mergeObjText([{ name: 'a', text: fragA }, { name: 'b', text: fragB }]);
+check('a later fragment\'s positive indices shift by the earlier ones\' vertex count',
+  mergedAB.includes('f 4 5 6'), mergedAB);
+check('an earlier fragment\'s own indices are untouched',
+  mergedAB.includes('f 1 2 3'), mergedAB);
+check('both fragments\' o lines survive, each naming its own part',
+  mergedAB.includes('o part_0') && mergedAB.includes('o part_1'));
+
+// Fragment C: a face written with negative (relative) indices, meaning its
+// own last three vertices — after merge that is global vertices 7, 8, 9
+// (6 already used by A and B, then C's own three).
+const fragC = 'o part_2\nv 20 0 0\nv 21 0 0\nv 20 1 0\nf -3 -2 -1\n';
+const mergedABC = FbxObjMerge.mergeObjText(
+  [{ name: 'a', text: fragA }, { name: 'b', text: fragB }, { name: 'c', text: fragC }]);
+check('a negative index resolves relative to the whole merged file, not just its own fragment',
+  mergedABC.includes('f 7 8 9'), mergedABC);
+
+// Two fragments naming the same part would otherwise read as one part split
+// across the file — obj.js only starts a new piece when the name changes.
+const dupeA = 'o body\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+const dupeB = 'o body\nv 5 0 0\nv 6 0 0\nv 5 1 0\nf 1 2 3\n';
+const mergedDupe = FbxObjMerge.mergeObjText([{ name: 'a', text: dupeA }, { name: 'b', text: dupeB }]);
+check('a repeated part name is disambiguated rather than silently merged',
+  mergedDupe.includes('o body') && mergedDupe.includes('o body (2)'), mergedDupe);
+
+// UV-only (v/vt) and normal-only (v//vn) corners must keep their shape: an
+// empty field must stay empty rather than picking up an unrelated shift.
+const fragUv = 'o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n';
+// Three distinct normals (welding would rightly collapse three identical
+// ones, which is not what this checks — see "objmerge: welding" for that).
+const fragNoUv = 'o b\nv 5 0 0\nv 6 0 0\nv 5 1 0\nvn 0 0 1\nvn 0 1 0\nvn 1 0 0\nf 1//1 2//2 3//3\n';
+const mergedUv = FbxObjMerge.mergeObjText([{ name: 'a', text: fragUv }, { name: 'b', text: fragNoUv }]);
+check('a v/vt corner shifts only the UV field, and a v//vn corner keeps its empty UV slot',
+  mergedUv.includes('f 4//1 5//2 6//3'), mergedUv);
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

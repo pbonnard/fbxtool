@@ -115,10 +115,12 @@ everywhere.
 - Interleaved attributes behind a `byteStride`; 8, 16 and 32-bit indices; sparse accessors; primitives with no indices.
 - Nodes placed by matrix or by quaternion.
 - Metallic-roughness mapped to material properties; V flipped on the way in and out.
-- Extensions read: `KHR_materials_specular`, `KHR_materials_ior`, `KHR_materials_transmission`, `KHR_materials_pbrSpecularGlossiness`, `KHR_draco_mesh_compression`, `KHR_texture_basisu`.
+- Extensions read: `KHR_materials_specular`, `KHR_materials_ior`, `KHR_materials_transmission`, `KHR_materials_pbrSpecularGlossiness`, `KHR_materials_clearcoat`, `KHR_texture_transform`, `KHR_draco_mesh_compression`, `KHR_texture_basisu`.
 - `EmissiveColor`, `AlphaMode` and `AlphaCutoff` read.
 - Transparency kept as the two statements it is: an alpha for how much of the surface is there, `KHR_materials_transmission` for how much of the light goes through what is. Multiplied only where something is drawn, and written back apart — a windscreen stating a quarter alpha under full transmission goes out stating both, rather than as a sheet at alpha nought.
 - Every map becomes its own `Texture` record under the FBX property name for its slot, with the sampler's wrap modes.
+- Where a map is read on its picture, for a file that addresses one through coordinates that are not the map's own. A Sketchfab car's body is a single atlas its paint occupies a twentieth of, with UVs running 0 to 20 across it and `KHR_texture_transform` stating the scale that brings them back — 15 of the 144 models to hand state one, and without it the atlas tiles twenty times over every panel and the car draws as noise rather than as its livery. Restated the way V runs here rather than copied across, carried on the `Texture` record as the `Scaling` and `Translation` an FBX texture states, and written back out as the extension again.
+- The clear coat over the paint. A car's body is two surfaces — a coloured base with a sharp clear mirror over it — and read as the base alone it draws as flat plastic. The extension says how much coat there is and fixes what it reflects at the 4% of a clear lacquer; both are kept, since a coat carried as the factor alone comes back a mirror.
 
 ### Blender `.blend`
 
@@ -257,6 +259,7 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
 
 - Drop a file, drop a whole folder, or use **Open folder**; a folder is read as far as 512 files, models and their images first.
 - The model is picked by extension, not by order; where a folder holds the same scene several ways, the one with the most to draw opens (a subdividing cage counted for what it becomes, ties within a tenth broken by what else each file carries).
+- Where a folder holds one model split into many numbered `.obj` fragments instead (a raw per-part dump, no single file the whole scene) they are merged into one document first, rather than the richest fragment opening alone and the rest being discarded.
 - Where the opened file has no maps at all, materials are borrowed from a sibling file, matched part by part on punctuation-stripped names.
 - Images matched by file name rather than path, with URI escapes undone; supplied with the model or afterwards.
 - Missing images named in the viewport and in the Materials tab.
@@ -441,6 +444,7 @@ python3 -m pytest tests/test_convert.py              # the kn5 -> glTF command
 node web/test/shaders.js <dir> <chrome.kn5> <paint.kn5> <plain.fbx>  # the shaders switch
 node web/test/acmaps.js <dark.kn5> <bright.kn5> <tiled.kn5>  # the per-texel finish
 node web/test/drop.js samples/pyramid.obj samples/pyramid.mtl samples/checker.png
+node web/test/fragments.js                           # a model split into many numbered .obj files
 node web/test/edits.js samples/Shelby.fbx            # deleting, splitting, merging, renaming
 ```
 

@@ -183,18 +183,36 @@ const FbxGltf = (function () {
     if (out.alphaMode === 'MASK' && typeof entry.alphaCutoff === 'number') {
       out.alphaCutoff = Math.min(Math.max(entry.alphaCutoff, 0), 1);
     }
+    /* Where on its picture each of this material's maps is read.
+     *
+     * Written back the way glTF states it, which is not the way it was read:
+     * the two spaces run V opposite ways, so the scale carries across and the
+     * offset is measured from the other edge. A material that states no
+     * placement writes none, which is all but the files that pack several
+     * maps into one picture — and for those it is the difference between a
+     * panel and the whole atlas tiled across it.
+     */
+    const uvScale = Array.isArray(entry.uvScale) ? entry.uvScale : null;
+    const uvOffset = Array.isArray(entry.uvOffset) ? entry.uvOffset : null;
+    const placement = uvScale && uvOffset ? {
+      KHR_texture_transform: {
+        offset: [uvOffset[0], 1 - uvOffset[1] - uvScale[1]],
+        scale: [uvScale[0], uvScale[1]],
+      },
+    } : null;
+    const placed = (index) => (placement ? { index, extensions: placement } : { index });
     if (at.baseColor >= 0) {
-      out.pbrMetallicRoughness.baseColorTexture = { index: at.baseColor };
+      out.pbrMetallicRoughness.baseColorTexture = placed(at.baseColor);
     }
     // The maps this tool does not edit, written back exactly as they came in.
     // Nothing here is decoded or shown: an index and its image are the whole
     // of it, and a normal map that survives the round trip is the difference
     // between a shut line and a stripe painted on the panel.
     if (at.metallicRoughness >= 0) {
-      out.pbrMetallicRoughness.metallicRoughnessTexture = { index: at.metallicRoughness };
+      out.pbrMetallicRoughness.metallicRoughnessTexture = placed(at.metallicRoughness);
     }
-    if (at.normal >= 0) out.normalTexture = { index: at.normal };
-    if (at.occlusion >= 0) out.occlusionTexture = { index: at.occlusion };
+    if (at.normal >= 0) out.normalTexture = placed(at.normal);
+    if (at.occlusion >= 0) out.occlusionTexture = placed(at.occlusion);
     /* An emissive past white, which glTF's own factor cannot hold.
      *
      * The factor is defined inside the unit range, and a game states 15 for a
@@ -208,7 +226,7 @@ const FbxGltf = (function () {
       const peak = Math.max(emissive[0], emissive[1], emissive[2]);
       const strength = peak > 1 ? peak : 1;
       out.emissiveFactor = emissive.map((c) => Math.min(Math.max(c / strength, 0), 1));
-      if (at.emissive >= 0) out.emissiveTexture = { index: at.emissive };
+      if (at.emissive >= 0) out.emissiveTexture = placed(at.emissive);
       if (strength > 1) {
         out.extensions = out.extensions || {};
         out.extensions.KHR_materials_emissive_strength = { emissiveStrength: strength };
@@ -248,6 +266,26 @@ const FbxGltf = (function () {
     if (through > 0) {
       out.extensions = out.extensions || {};
       out.extensions.KHR_materials_transmission = { transmissionFactor: through };
+    }
+    /* And the clear coat over the paint, which is the other surface a car's
+     * body has. glTF states it in an extension of its own; without it a
+     * painted panel is written as the base alone and comes back flat.
+     *
+     * The two say it differently. Here a coat is what it reflects head-on,
+     * which for a clear lacquer is the 4% any dielectric has; the extension
+     * says how much coat there is and fixes the 4% itself. So the factor is
+     * the reflectance over that, and a coat that reflects more than a lacquer
+     * does is a full coat rather than a factor above one, which the extension
+     * does not define. */
+    const coat = typeof entry.coat === 'number'
+      ? Math.min(Math.max(entry.coat, 0), 1) : 0;
+    if (coat > 0) {
+      out.extensions = out.extensions || {};
+      out.extensions.KHR_materials_clearcoat = {
+        clearcoatFactor: Math.min(coat / 0.04, 1),
+        clearcoatRoughnessFactor: typeof entry.coatRoughness === 'number'
+          ? Math.min(Math.max(entry.coatRoughness, 0), 1) : 0,
+      };
     }
     /* And everything else the file said, under `extras`.
      *
@@ -600,10 +638,23 @@ const FbxGltf = (function () {
     if (children.length) root.children = children;
 
     if (!json.materials.length) delete json.materials;
+    /* Every extension anything in the file leans on, wherever it sits.
+     *
+     * Not the material's own block alone: a map's placement is stated on the
+     * texture reference inside it, and a reader that honours `extensionsUsed`
+     * would pass over an extension the file never declared. */
     const used = new Set();
-    for (const m of json.materials || []) {
-      for (const key of Object.keys(m.extensions || {})) used.add(key);
-    }
+    (function collect(value) {
+      if (!value || typeof value !== 'object') return;
+      if (Array.isArray(value)) {
+        for (const item of value) collect(item);
+        return;
+      }
+      for (const [key, held] of Object.entries(value)) {
+        if (key === 'extensions') for (const name of Object.keys(held || {})) used.add(name);
+        else collect(held);
+      }
+    }(json.materials || []));
     if (used.size) json.extensionsUsed = [...used];
     json.buffers.push({ byteLength: offset });
 

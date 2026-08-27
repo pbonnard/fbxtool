@@ -9,18 +9,19 @@ triangulated, and the units are metres with Y up.
 As with the OBJ reader, the file is normalised into the record tree the FBX
 readers produce, so the existing report and scene analysis apply unchanged:
 
-=============================  ====================================
-glTF                           record
-=============================  ====================================
-one primitive                  one ``Geometry`` and one ``Model``
-``POSITION`` / ``NORMAL``      ``Vertices`` / ``LayerElementNormal``
-``TEXCOORD_0``                 ``LayerElementUV`` (V flipped)
-``indices``                    ``PolygonVertexIndex``
-``pbrMetallicRoughness``       ``DiffuseColor``, ``SpecularColor``, ``Metallic``
-specular-glossiness            the same, read from the extension
-``images``                     ``Texture`` + ``Video``
-a node's matrix or its TRS     ``Lcl Translation`` / ``Rotation`` / ``Scaling``
-=============================  ====================================
+================================  ==========================================
+glTF                              record
+================================  ==========================================
+one primitive                     one ``Geometry`` and one ``Model``
+``POSITION`` / ``NORMAL``         ``Vertices`` / ``LayerElementNormal``
+``TEXCOORD_0``                    ``LayerElementUV`` (V flipped)
+``indices`` (mode 4, triangles)   ``PolygonVertexIndex``
+``indices`` (mode 1, lines)       ``PointsIndex``, class ``Line`` not ``Mesh``
+``pbrMetallicRoughness``          ``DiffuseColor``, ``SpecularColor``, ``Metallic``
+specular-glossiness               the same, read from the extension
+``images``                        ``Texture`` + ``Video``
+a node's matrix or its TRS        ``Lcl Translation`` / ``Rotation`` / ``Scaling``
+================================  ==========================================
 
 Accessors are decoded only when arrays are asked for; otherwise their lengths
 are reported from the accessor headers alone, which is what makes ``--brief``
@@ -465,6 +466,29 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
             props.append(_p70("AlphaCutoff", "Number", _d(material["alphaCutoff"])))
         if transmission > 0:
             props.append(_p70("Transmission", "Number", _d(transmission)))
+        # The clear coat over the paint, where the file states one.  A car's
+        # body is two surfaces and not one: a coloured base with a sharp clear
+        # mirror over it, and read as the base alone it comes out as flat
+        # plastic.  Written in the `Coat` spelling an FBX Physical Material
+        # uses, which is where the reader beyond this looks for it, with the
+        # roughness back to an exponent the way every other one here is.
+        clearcoat = extensions.get("KHR_materials_clearcoat") or {}
+        coat_factor = clearcoat.get("clearcoatFactor")
+        coat = (min(max(float(coat_factor), 0.0), 1.0)
+                if isinstance(coat_factor, (int, float)) else 0.0)
+        if coat > 0:
+            coat_rough_factor = clearcoat.get("clearcoatRoughnessFactor")
+            coat_roughness = (min(max(float(coat_rough_factor), 0.0), 1.0)
+                              if isinstance(coat_rough_factor, (int, float)) else 0.0)
+            # With the index of refraction the coat is defined at beside it:
+            # the extension states how much coat there is and fixes what it
+            # reflects at the 4% of a clear lacquer, and the reading beyond
+            # this multiplies the two.  Written without the second, a full
+            # coat comes back a mirror.
+            props.append(_p70("CoatColor", "Color", _d(coat), _d(coat), _d(coat)))
+            props.append(_p70("CoatIor", "Number", _d(1.5)))
+            props.append(_p70("CoatShininess", "Number",
+                              _d(2 / max(coat_roughness ** 4, 1e-6) - 2)))
         name = material.get("name") or f"material{index}"
         build.objects.append(
             _node("Material", [_l(uid), _s(f"{name}\x00\x01Material"), _s("")], [
@@ -478,15 +502,73 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
         # when the extension is what states the surface.  Only the base colour
         # is ever drawn; the rest are read so that nothing reading this tree
         # has to pretend the file had no normal map.
-        for map_entry, property_name in (
+        wears = (
             ((gloss or {}).get("diffuseTexture") or pbr.get("baseColorTexture"), "DiffuseColor"),
             (material.get("normalTexture"), "NormalMap"),
             (material.get("occlusionTexture"), "AmbientOcclusion"),
             (material.get("emissiveTexture"), "EmissiveColor"),
             (pbr.get("metallicRoughnessTexture"), "MetallicRoughness"),
-        ):
+        )
+        for map_entry, property_name in wears:
             _texture_for(json_doc, map_entry, build, buffers, uid, doc, property_name)
+        # And whether those maps agree about where they sit.  glTF states a
+        # placement per map, and what is drawn from a tree like this is one per
+        # material: a surface has one set of coordinates, and a map and the
+        # relief that goes with it have to land on the same texels.  Every
+        # writer that states a placement states the same one across a
+        # material's maps — it is the material's packing, not the map's — so
+        # this is said rather than worked around.
+        #
+        # A map that states no placement states the identity, and is counted as
+        # such rather than passed over: a base colour left where it was beside
+        # a normal map scaled to a twentieth is exactly this disagreement, and
+        # it is the worse way round of it — the base colour's placement is the
+        # one drawn, so it is the relief that ends up tiled across the panel.
+        # Only a map the material does not wear at all is left out.
+        placements = {str(_uv_transform(entry)) for entry, _ in wears if entry}
+        if len(placements) > 1:
+            doc.warn(f"material {index} places its maps on their pictures "
+                     "differently from one another — the placement its base "
+                     "colour states is the one drawn")
     return uids
+
+
+def _uv_transform(entry: dict) -> tuple[list[float], list[float]] | None:
+    """
+    How a map is placed on the surface, where the file moves it.
+
+    ``KHR_texture_transform`` scales and shifts the coordinates a map is read
+    at, and a file that uses it means its UVs to be read no other way: a
+    Sketchfab car's body is one 2048 atlas its paint occupies a twentieth of,
+    with UVs running 0 to 20 across and a scale of 0.05 to bring them back.
+    Ignored, the atlas tiles twenty times over every panel and the car comes
+    up in noise rather than in its livery.
+
+    The two spaces differ in which way V runs, so the transform is restated in
+    the one it will be read in rather than copied across: a coordinate flipped
+    on the way in makes the same scale with the offset measured from the far
+    edge.  A rotation has no such restatement — it would need a matrix where
+    this carries two pairs of numbers — and is not carried.
+    """
+    stated = (entry.get("extensions") or {}).get("KHR_texture_transform")
+    if not stated:
+        return None
+    # The extension's own defaults for anything it leaves out, so a
+    # half-written transform moves the map rather than collapsing it into its
+    # first texel.
+    def at(values, index, fallback):
+        try:
+            return float(values[index])
+        except (TypeError, ValueError, IndexError, KeyError):
+            return fallback
+
+    sx = at(stated.get("scale"), 0, 1.0)
+    sy = at(stated.get("scale"), 1, 1.0)
+    ox = at(stated.get("offset"), 0, 0.0)
+    oy = at(stated.get("offset"), 1, 0.0)
+    if (sx, sy, ox, oy) == (1.0, 1.0, 0.0, 0.0):
+        return None
+    return [sx, sy], [ox, 1.0 - oy - sy]
 
 
 def _texture_for(json_doc: dict, entry: dict | None, build: _Builder,
@@ -527,16 +609,32 @@ def _texture_for(json_doc: dict, entry: dict | None, build: _Builder,
     samplers = json_doc.get("samplers") or []
     sampler = samplers[sampler_index] if isinstance(sampler_index, int) \
         and 0 <= sampler_index < len(samplers) else {}
+    placed = [
+        _p70("WrapModeU", "enum", _i(1 if sampler.get("wrapS") == 33071 else 0)),
+        _p70("WrapModeV", "enum", _i(1 if sampler.get("wrapT") == 33071 else 0)),
+    ]
+    moved = _uv_transform(entry)
+    if moved:
+        scale, offset = moved
+        placed.append(_p70("Scaling", "Vector", _d(scale[0]), _d(scale[1]), _d(1.0)))
+        placed.append(_p70("Translation", "Vector",
+                           _d(offset[0]), _d(offset[1]), _d(0.0)))
+    # A rotation is said to be lost whether or not anything else moved.  A
+    # transform that only turns the map round leaves the scale and the offset
+    # at the identity, so it is carried as nothing at all — and a livery read
+    # back lying on its side with the file saying nothing is worse than one
+    # lying on its side with the file saying so.
+    if ((entry.get("extensions") or {})
+            .get("KHR_texture_transform", {}).get("rotation")):
+        doc.warn("a texture is placed with a rotation, which this reader "
+                 "does not turn round — its scale and offset are read")
     build.objects.append(
         _node("Texture", [_l(texture_uid), _s(f"{name}\x00\x01Texture"), _s("")], [
             _node("Type", [_s("TextureVideoClip")]),
             _node("Version", [_i(202)]),
             _node("FileName", [_s(filename)]),
             _node("RelativeFilename", [_s(filename)]),
-            _node("Properties70", [], [
-                _p70("WrapModeU", "enum", _i(1 if sampler.get("wrapS") == 33071 else 0)),
-                _p70("WrapModeV", "enum", _i(1 if sampler.get("wrapT") == 33071 else 0)),
-            ]),
+            _node("Properties70", [], placed),
         ])
     )
 
@@ -586,7 +684,7 @@ def _geometry(primitive: dict, name: str, accessors: _Accessors, build: _Builder
     file's own, and ``None`` when there is nothing to read at all.
     """
     mode = primitive.get("mode", 4)
-    if mode != 4:
+    if mode not in (1, 4):
         doc.warn(f"{name} uses drawing mode {mode}, which this reader does not "
                  "turn into polygons")
         return None
@@ -606,19 +704,34 @@ def _geometry(primitive: dict, name: str, accessors: _Accessors, build: _Builder
     index_accessor = primitive.get("indices")
     corners = accessors.count(index_accessor) if index_accessor is not None else vertex_count
 
-    polygons = None
+    # A run, as FBX stores it: the last of each face's corners — or, for a
+    # line list, the second point of each segment — is stored as its
+    # complement, which is how a reader tells one run from the next without a
+    # count beside it.
+    run_length = 2 if mode == 1 else 3
+    runs = None
     if load_arrays:
         indices = accessors.read(index_accessor) if index_accessor is not None \
             else list(range(vertex_count))
-        # A polygon run, as FBX writes it: the last corner of each triangle is
-        # stored as its complement.
-        polygons = list(indices)
-        for i in range(2, len(polygons), 3):
-            polygons[i] = ~polygons[i]
+        runs = list(indices)
+        for i in range(run_length - 1, len(runs), run_length):
+            runs[i] = ~runs[i]
+
+    if mode == 1:
+        # LINES has no faces to shade, so there is nothing here beyond the
+        # points themselves: no normals, no UVs, no material layer.
+        uid = build.uid()
+        build.objects.append(
+            _node("Geometry", [_l(uid), _s(f"{name}\x00\x01Geometry"), _s("Line")], [
+                _node("Vertices", [_array("d", positions, vertex_count * 3)]),
+                _node("PointsIndex", [_array("i", runs, corners)]),
+                _node("GeometryVersion", [_i(124)]),
+            ]))
+        return uid
 
     children = [
         _node("Vertices", [_array("d", positions, vertex_count * 3)]),
-        _node("PolygonVertexIndex", [_array("i", polygons, corners)]),
+        _node("PolygonVertexIndex", [_array("i", runs, corners)]),
         _node("GeometryVersion", [_i(124)]),
     ]
 

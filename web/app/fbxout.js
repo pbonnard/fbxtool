@@ -338,7 +338,15 @@ const FbxOut = (function () {
           ]));
         videos.set(image.bytes, videoUid);
       }
-      const key = `${videoUid}|${image.wrapS}|${image.wrapT}`;
+      /* Where on the picture the surface is read, for a file that addresses a
+       * map through coordinates that are not the map's own. An FBX texture
+       * states it as a `Scaling` and a `Translation` of its own; dropped, a
+       * panel that occupies a twentieth of an atlas comes back with the whole
+       * atlas tiled across it. */
+      const placement = Array.isArray(image.uvScale) && Array.isArray(image.uvOffset)
+        ? { scale: image.uvScale, offset: image.uvOffset } : null;
+      const key = `${videoUid}|${image.wrapS}|${image.wrapT}`
+        + `|${placement ? placement.scale.concat(placement.offset).join() : ''}`;
       if (wrapped.has(key)) return wrapped.get(key);
       const textureUid = build.uid();
       build.objects.push(node('Texture',
@@ -352,6 +360,12 @@ const FbxOut = (function () {
             // glTF numbers them; 33071 is glTF's CLAMP_TO_EDGE.
             p70('WrapModeU', 'enum', I(image.wrapS === 33071 ? 1 : 0)),
             p70('WrapModeV', 'enum', I(image.wrapT === 33071 ? 1 : 0)),
+            ...(placement ? [
+              p70('Scaling', 'Vector',
+                D(placement.scale[0]), D(placement.scale[1]), D(1)),
+              p70('Translation', 'Vector',
+                D(placement.offset[0]), D(placement.offset[1]), D(0)),
+            ] : []),
           ]),
         ]));
       build.connect('OO', videoUid, textureUid);

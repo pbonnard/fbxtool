@@ -2694,6 +2694,30 @@ def test_the_two_gltf_readers_agree(built, tmp_path, container):
 
 @needs_clang
 @needs_node
+def test_the_two_gltf_readers_agree_about_a_line_primitive(built, tmp_path):
+    """A LINES primitive (mode 1) comes across as ``Line`` geometry rather
+    than being dropped — and the two readers have to agree about that too."""
+    import fbxbuild as fb
+
+    document, buffer = fb.build_gltf()
+    json_doc = json.loads(document)
+    json_doc["meshes"][0]["primitives"][0]["mode"] = 1      # LINES
+    path = tmp_path / "scene.gltf"
+    path.write_bytes(json.dumps(json_doc).encode())
+    (tmp_path / "scene.bin").write_bytes(buffer)
+
+    js = _wasm_dump(str(path))
+    python = _python_dump(str(path))
+    assert js["warnings"] == []
+    assert len(js["nodes"]) == len(python), (
+        f"record count differs: js={len(js['nodes'])} python={len(python)}"
+    )
+    for index, (a, b) in enumerate(zip(python, js["nodes"])):
+        assert a == b, f"record {index} differs:\n  python={a}\n  js    ={b}"
+
+
+@needs_clang
+@needs_node
 @pytest.mark.parametrize("up,meter", [("Z_UP", "1"), ("Y_UP", "0.01")])
 def test_the_two_collada_readers_agree(built, tmp_path, up, meter):
     """A `.dae` is read twice over — once here, once in the page — and the two

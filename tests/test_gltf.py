@@ -453,6 +453,130 @@ def test_an_escaped_uri_names_the_file_it_actually_is():
     assert values(texture, "RelativeFilename") == "textures/tyre mapé.png"
 
 
+def _texture_props(doc):
+    return {p.props[0].value: [q.value for q in p.props[4:]]
+            for p in child(objects_of(doc, "Texture")[0], "Properties70").children}
+
+
+def test_where_a_map_sits_on_the_surface_is_read():
+    """A Sketchfab car's body is one atlas its paint occupies a twentieth of,
+    with UVs running across the whole of it and KHR_texture_transform stating
+    the scale that brings them back.  Dropped, the atlas tiles twenty times
+    over every panel and the car draws as noise rather than as its livery.
+
+    The two formats run V opposite ways, so the transform is restated rather
+    than copied: the same scale, with the offset measured from the far edge.
+    """
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = {
+        "index": 0,
+        "extensions": {"KHR_texture_transform": {"scale": [0.25, 0.25],
+                                                 "offset": [0.5, 0.1]}},
+    }
+    props = _texture_props(parse_gltf(json.dumps(document).encode()))
+    assert props["Scaling"][:2] == pytest.approx([0.25, 0.25])
+    # 1 - 0.1 - 0.25: the same window on the picture, from the other edge.
+    assert props["Translation"][:2] == pytest.approx([0.5, 0.65])
+
+
+def test_a_map_the_file_does_not_move_states_no_placement():
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+    props = _texture_props(parse_gltf(json.dumps(document).encode()))
+    assert "Scaling" not in props and "Translation" not in props
+
+
+def test_a_placement_that_turns_the_map_round_is_said_to_be_lost():
+    """A rotation would need a matrix where this carries two pairs of numbers,
+    so it is reported rather than quietly applied as if it were not there."""
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = {
+        "index": 0,
+        "extensions": {"KHR_texture_transform": {"scale": [0.5, 0.5], "rotation": 0.5}},
+    }
+    doc = parse_gltf(json.dumps(document).encode())
+    assert any("rotation" in w for w in doc.warnings)
+
+
+#: What a material wears, for the checks below: a slot left out is a map it has
+#: not got, and ``_PLAIN`` is one it has and does not move.
+_PLAIN = "plain"
+
+
+def _said(worn: dict, what: str) -> int:
+    """How many times one material wearing *worn* says *what*."""
+    def placed(transform):
+        if transform is _PLAIN:
+            return {"index": 0}
+        return {"index": 0, "extensions": {"KHR_texture_transform": transform}}
+
+    document = json.loads(fb.build_gltf()[0])
+    material = document["materials"][0]
+    material["pbrMetallicRoughness"].pop("baseColorTexture", None)
+    if "base" in worn:
+        material["pbrMetallicRoughness"]["baseColorTexture"] = placed(worn["base"])
+    if "normal" in worn:
+        material["normalTexture"] = placed(worn["normal"])
+    warnings = parse_gltf(json.dumps(document).encode()).warnings
+    return len([w for w in warnings if what in w])
+
+
+_TWENTIETH = {"scale": [0.05, 0.05], "offset": [0, 0]}
+_HALF = {"scale": [0.5, 0.5], "offset": [0, 0]}
+
+
+def test_maps_placed_two_different_ways_are_said_to_disagree():
+    assert _said({"base": _TWENTIETH, "normal": _HALF}, "differently") == 1
+
+
+def test_maps_placed_the_same_way_say_nothing():
+    assert _said({"base": _TWENTIETH, "normal": _TWENTIETH}, "differently") == 0
+
+
+def test_a_map_left_where_it_was_disagrees_with_one_that_was_moved():
+    """An absent placement is the identity and not the absence of one.
+
+    This is the way round of it that actually draws wrong: the base colour's
+    placement is the one that stands, so a base colour left where it was
+    carries the relief with it and the normal map tiles twenty times across
+    the panel.  Counted only for the maps the material wears — a placed base
+    colour with no normal map beside it disagrees with nothing.
+    """
+    assert _said({"base": _PLAIN, "normal": _TWENTIETH}, "differently") == 1
+    assert _said({"base": _TWENTIETH, "normal": _PLAIN}, "differently") == 1
+    assert _said({"base": _TWENTIETH}, "differently") == 0
+
+
+def test_a_placement_that_only_turns_the_map_round_is_still_said_to_be_lost():
+    """A rotation with nothing beside it leaves the scale and the offset at the
+    identity, so it is carried as nothing at all — which is the case most worth
+    saying, not the one to pass over.  Read as part of the placement it was
+    silent, because there was no placement left to report it against."""
+    assert _said({"base": {"rotation": 0.5}}, "rotation") == 1
+
+
+def test_the_clear_coat_over_the_paint_is_read():
+    """A car's body is two surfaces: a coloured base with a sharp clear mirror
+    over it.  The extension says how much coat there is and fixes what it
+    reflects at the 4% of a clear lacquer, so both are written — a coat carried
+    as the factor alone comes back a mirror."""
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0]["extensions"] = {
+        "KHR_materials_clearcoat": {"clearcoatFactor": 1.0,
+                                    "clearcoatRoughnessFactor": 0.04},
+    }
+    props = _material_props(parse_gltf(json.dumps(document).encode()))
+    assert props["CoatColor"] == pytest.approx([1.0, 1.0, 1.0])
+    assert props["CoatIor"] == pytest.approx([1.5])
+    # The roughness back to the exponent an FBX material carries.
+    assert props["CoatShininess"] == pytest.approx([2 / 0.04 ** 4 - 2])
+
+
+def test_a_material_with_no_coat_states_none():
+    props = _material_props(parse_gltf(fb.build_gltf()[0]))
+    assert "CoatColor" not in props
+
+
 def test_a_buffer_named_the_same_way_is_read_from_beside_the_document(tmp_path):
     document, buffer = fb.build_gltf(buffer_uri="my%20scene.bin")
     (tmp_path / "scene.gltf").write_bytes(document)
@@ -570,12 +694,42 @@ def test_a_buffer_in_a_data_uri_is_decoded():
 
 # ------------------------------------------------------------ what it refuses
 
-def test_a_drawing_mode_that_is_not_triangles_is_reported():
+def test_a_drawing_mode_that_is_not_triangles_or_lines_is_reported():
     document = json.loads(fb.build_gltf()[0])
-    document["meshes"][0]["primitives"][0]["mode"] = 1      # LINES
+    document["meshes"][0]["primitives"][0]["mode"] = 5      # TRIANGLE_STRIP
     doc = parse_gltf(json.dumps(document).encode())
-    assert any("drawing mode 1" in w for w in doc.warnings)
+    assert any("drawing mode 5" in w for w in doc.warnings)
     assert len(objects_of(doc, "Geometry")) == fb.GLTF_PRIMITIVES - 1
+
+
+def test_a_drawing_mode_of_lines_becomes_line_geometry():
+    """LINES has no faces, so it comes across as its own kind of geometry —
+    ``Line`` rather than ``Mesh`` — with the pairs FBX's own complement
+    convention marks off exactly as it marks off a triangle's last corner."""
+    import base64
+
+    document, buffer = fb.build_gltf()
+    json_doc = json.loads(document)
+    json_doc["meshes"][0]["primitives"][0]["mode"] = 1       # LINES
+    json_doc["buffers"][0]["uri"] = ("data:application/octet-stream;base64,"
+                                     + base64.b64encode(buffer).decode())
+    doc = parse_gltf(json.dumps(json_doc).encode(), load_arrays=True)
+    assert doc.warnings == []
+    assert len(objects_of(doc, "Geometry")) == fb.GLTF_PRIMITIVES
+
+    lines = objects_of(doc, "Geometry")[0]
+    assert lines.props[2].value == "Line"
+    assert not any(c.name in ("PolygonVertexIndex", "LayerElementMaterial", "Layer")
+                  for c in lines.children)
+
+    points_index = values(lines, "PointsIndex")
+    assert len(points_index) == 36                          # the box's 12 triangles' indices
+    # Every second index — the second point of a segment — comes back negated
+    # one past its true value, the same convention a triangle's last corner
+    # uses; every first index is untouched.
+    for i in range(0, len(points_index), 2):
+        assert points_index[i] >= 0
+        assert points_index[i + 1] < 0
 
 
 def test_a_version_that_is_not_two_is_reported():

@@ -43,7 +43,7 @@ const FbxViewer = (function () {
    * busiest of the 135 cars to hand states sixteen. */
   const MAX_LIGHTS = 24;
 
-  const PALETTE_ROWS = 11;
+  const PALETTE_ROWS = 12;
 
   /* The line round the part picked with the mouse: how far out it reaches, in
    * pixels of the canvas as it is shown, and what colour it is. Orange, which
@@ -754,6 +754,25 @@ ${SHADOW_LOOKUP}
     // The material index is a whole number carried in a float attribute.
     int slot = clamp(int(vMaterial + 0.5), 0, max(uPaletteSize - 1, 0));
 
+    /* Where on its pictures this surface is read.
+     *
+     * A file may address a map through coordinates that are not the map's
+     * own: a Sketchfab car's body carries UVs running 0 to 20 across an
+     * atlas its paint occupies a twentieth of, with the scale that brings
+     * them back stated beside the picture. Read without it the atlas tiles
+     * twenty times over the panel and the car comes up in noise.
+     *
+     * One placement per material, applied wherever the surface is sampled, so
+     * a map and the relief that goes with it stay on the same texels. Row 11
+     * is a scale and an offset; a material that states none carries the
+     * identity and reads exactly as it did.
+     */
+    vec2 uv = vUv;
+    if (uPaletteSize > 0) {
+      vec4 placed = texelFetch(uPalette, ivec2(slot, 11), 0);
+      uv = vUv * placed.xy + placed.zw;
+    }
+
     /* What the surface is shaped like between its own vertices.
      *
      * The fourth row says which map, how strongly, and which of the two kinds
@@ -787,7 +806,7 @@ ${SHADOW_LOOKUP}
       vec3 tangentNormal = vec3(0.0, 0.0, 1.0);
       bool shaped = false;
       if (bumpLayer >= 0) {
-        vec3 uvw = vec3(vUv * tiling.y, float(bumpLayer));
+        vec3 uvw = vec3(uv * tiling.y, float(bumpLayer));
         shaped = true;
         if (relief.b > 0.5) {
           tangentNormal = texture(uBump, uvw).xyz * 2.0 - 1.0;
@@ -820,12 +839,12 @@ ${SHADOW_LOOKUP}
       int fineLayer = int(fine.r + 0.5) - 1;
       if (fineLayer >= 0 && fine.g > 0.0) {
         vec3 fineNormal = texture(uNormalDetail,
-          vec3(vUv * max(grain.g, 1e-4), float(fineLayer))).xyz * 2.0 - 1.0;
+          vec3(uv * max(grain.g, 1e-4), float(fineLayer))).xyz * 2.0 - 1.0;
         tangentNormal = vec3(tangentNormal.xy + fineNormal.xy * fine.g, tangentNormal.z);
         shaped = true;
       }
       if (shaped && dot(tangentNormal, tangentNormal) > 1e-8) {
-        mat3 frame = surfaceFrame(normal, vViewPosition, vUv);
+        mat3 frame = surfaceFrame(normal, vViewPosition, uv);
         normal = normalize(frame * normalize(tangentNormal));
       }
     }
@@ -943,7 +962,7 @@ ${SHADOW_LOOKUP}
         // and viewers treat it — unless the material says the colour is a tint
         // to be multiplied through it, which is how a car's paint is stated.
         // The sampler is sRGB, so this is already linear.
-        vec4 painted = texture(uTextures, vec3(vUv * tiling.x, float(layer)));
+        vec4 painted = texture(uTextures, vec3(uv * tiling.x, float(layer)));
         albedo = tinted ? painted.rgb * albedo : painted.rgb;
         /* …and its fourth channel is how much of the surface is there, for a
          * material that said that is where its transparency lives.
@@ -976,7 +995,7 @@ ${SHADOW_LOOKUP}
         int detailLayer = int(grain.r + 0.5) - 1;
         if (detailLayer >= 0) {
           vec3 tiled = texture(uDetail,
-            vec3(vUv * max(grain.g, 1e-4), float(detailLayer))).rgb;
+            vec3(uv * max(grain.g, 1e-4), float(detailLayer))).rgb;
           albedo *= clamp(tiled * grain.b, 0.0, 4.0);
         }
       }
@@ -1011,7 +1030,7 @@ ${SHADOW_LOOKUP}
       if (uUseTextures == 1 && finishLayer >= 0) {
         // glTF keeps roughness in green and metalness in blue, each of them
         // multiplying the factor stated beside it.
-        vec3 mr = texture(uFinish, vec3(vUv, float(finishLayer))).rgb;
+        vec3 mr = texture(uFinish, vec3(uv, float(finishLayer))).rgb;
         metalness = clamp(conductor * mr.b, 0.0, 1.0);
         roughness = clamp(roughness * mr.g, 0.05, 1.0);
       }
@@ -1138,7 +1157,7 @@ ${SHADOW_LOOKUP}
       vec4 finishRow = texelFetch(uPalette, ivec2(slot, 9), 0);
       int acMapsLayer = int(finishRow.b + 0.5) - 1;
       if (acMapsLayer >= 0) {
-        vec2 maps = texture(uAcMaps, vec3(vUv, float(acMapsLayer))).rg;
+        vec2 maps = texture(uAcMaps, vec3(uv, float(acMapsLayer))).rg;
         sunSpecular *= maps.r;
         /* The green multiplies the exponent the material states, and this
          * renderer works in a roughness. The two meet through the fourth root
@@ -1269,7 +1288,7 @@ ${SHADOW_LOOKUP}
       glow = max(given.rgb, vec3(0.0));
       int glowLayer = int(given.a + 0.5) - 1;
       if (uUseTextures == 1 && glowLayer >= 0 && glow != vec3(0.0)) {
-        glow *= texture(uGlow, vec3(vUv, float(glowLayer))).rgb;
+        glow *= texture(uGlow, vec3(uv, float(glowLayer))).rgb;
       }
     }
 
@@ -2146,6 +2165,20 @@ ${SHADOW_LOOKUP}
           ? Math.max(1e-4, ac.diffuseTiling) : 1;
         data[(width * 10 + i) * 4 + 1] = ac && typeof ac.normalTiling === 'number'
           ? Math.max(1e-4, ac.normalTiling) : 1;
+        /* And where on its pictures the surface is read at all, for a file
+         * that addresses a map through coordinates that are not the map's own.
+         *
+         * A scale and an offset, the identity for everything that states
+         * neither — which is every FBX and every glTF but the ones written by
+         * a tool that packs several maps into one picture. A Sketchfab car
+         * states a twentieth on its body: its UVs run across an atlas twenty
+         * times over, and the scale is what brings them back onto the panel. */
+        const uvScale = Array.isArray(material.uvScale) ? material.uvScale : null;
+        const uvOffset = Array.isArray(material.uvOffset) ? material.uvOffset : null;
+        data[(width * 11 + i) * 4] = uvScale && typeof uvScale[0] === 'number' ? uvScale[0] : 1;
+        data[(width * 11 + i) * 4 + 1] = uvScale && typeof uvScale[1] === 'number' ? uvScale[1] : 1;
+        data[(width * 11 + i) * 4 + 2] = uvOffset && typeof uvOffset[0] === 'number' ? uvOffset[0] : 0;
+        data[(width * 11 + i) * 4 + 3] = uvOffset && typeof uvOffset[1] === 'number' ? uvOffset[1] : 0;
         if (opacity < OPAQUE || mode === 1) {
           this.hasTransparency = true;
           this.transparentMaterials++;

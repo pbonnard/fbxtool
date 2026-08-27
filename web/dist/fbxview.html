@@ -2032,6 +2032,218 @@ const FbxObj = (function () {
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FbxObj;
 
+// ---- objmerge.js -------------------------------------------------------
+/* Merge a numbered-fragment OBJ export into one document.
+ *
+ * Some downloads split one model into many small `.obj` files instead of one
+ * with several `o`/`g` parts — a raw OBJ dump of Sketchfab's "9T" arrived as
+ * 361 `model_N.obj` files, none of them the whole car (the largest held 1.1%
+ * of the combined 11.4M vertices). `chooseSources` in main.js is built for a
+ * different shape entirely — a handful of files that are each a COMPLETE
+ * alternate export of the same scene (a `.max` beside an `.fbx` beside an
+ * `.obj`) — so pointed at a per-part dump it keeps the one fragment with the
+ * most geometry and throws the other 360 away, which is indistinguishable
+ * from the drop not working at all.
+ *
+ * A numbered-fragment group is found by name and merged into one OBJ
+ * document before it ever reaches that picker: OBJ already supports many
+ * parts in one file through repeated `o`/`g` lines (obj.js starts a new part
+ * at every name change), so merging only has to concatenate the fragments'
+ * text with their vertex/UV/normal indices renumbered onto the combined
+ * file's running counts. No change to the OBJ reader itself is needed.
+ *
+ * Each fragment is also welded before it is merged in: a raw per-part dump
+ * can write a fresh vertex/UV/normal record for every face corner even where
+ * many corners share the exact same one, and at real scale that redundancy
+ * is the difference between a model that loads and a browser tab that runs
+ * out of memory before it does. See weldFragmentText below.
+ *
+ * Pure text in, text out — no DOM, no File API — so this is exercised
+ * directly under Node in web/test/units.js. The browser-facing half (turning
+ * a FileList into merged synthetic Files) lives in main.js beside the picker
+ * it feeds.
+ */
+'use strict';
+
+const FbxObjMerge = (function () {
+  // Below this many files sharing a stem, treat them as alternates (two LOD
+  // exports, a couple of differently-dated saves) rather than fragments of
+  // one model — a genuine per-part dump runs to dozens or hundreds of files,
+  // not two or three.
+  const MIN_GROUP = 5;
+
+  /** A file's basename split into a shared stem and its trailing number —
+   * `model_12.obj` -> { stem: 'model', index: 12 } — or null if the name
+   * (extension aside) does not end in one. */
+  function fragmentKey(name) {
+    const base = name.replace(/\.[^./\\]+$/, '');
+    const m = /^(.*?)[-_. ]?(\d+)$/.exec(base);
+    if (!m) return null;
+    return { stem: m[1].toLowerCase(), index: Number(m[2]) };
+  }
+
+  /**
+   * Split a list of `.obj` file names into fragment groups worth merging and
+   * everything else, passed through untouched.
+   *
+   * Returns `{ fragments, passthrough }`: `fragments` is
+   * `[{ stem, names }]` with `names` in ascending index order, ready to read
+   * and merge; `passthrough` is every other name, in the order it was given.
+   */
+  function groupFragments(names) {
+    const groups = new Map();
+    const passthrough = [];
+    for (const name of names) {
+      if (!/\.obj$/i.test(name)) { passthrough.push(name); continue; }
+      const key = fragmentKey(name);
+      if (!key) { passthrough.push(name); continue; }
+      if (!groups.has(key.stem)) groups.set(key.stem, []);
+      groups.get(key.stem).push({ name, index: key.index });
+    }
+    const fragments = [];
+    for (const [stem, files] of groups) {
+      if (files.length < MIN_GROUP) { passthrough.push(...files.map((f) => f.name)); continue; }
+      files.sort((a, b) => a.index - b.index);
+      fragments.push({ stem, names: files.map((f) => f.name) });
+    }
+    return { fragments, passthrough };
+  }
+
+  /**
+   * Weld exact-duplicate vertex/UV/normal records within one fragment's own
+   * text, before it ever reaches the cross-fragment offset shift.
+   *
+   * A raw per-part OBJ dump can write a fresh record for every face corner
+   * even where two corners share the exact same point — one part of the "9T"
+   * dump held 131,066 position records for only 13,272 distinct points, and
+   * across the whole 361-file drop positions ran 3-to-1 redundant, normals
+   * almost 5-to-1. That is the difference between a model that loads and one
+   * that runs the browser tab out of memory before it does.
+   *
+   * Position, UV and normal are welded as three independent pools — exactly
+   * how OBJ already indexes them per corner (`v/vt/vn`) — so two corners
+   * merge whenever the pool they are looking at matches, even if another of
+   * their three attributes differs. Matched on exact text, not proximity: two
+   * records merge only when byte-identical, so this can never close a UV seam
+   * or a hard-normal edge the source file meant to keep open.
+   */
+  function weldFragmentText(text) {
+    const vLines = []; const vtLines = []; const vnLines = [];
+    const vMap = new Map(); const vtMap = new Map(); const vnMap = new Map();
+    // 1-based, so remap[0] is an unused placeholder and remap[n] is n's new index.
+    const vRemap = [0]; const vtRemap = [0]; const vnRemap = [0];
+    const outLines = [];
+
+    const pool = (stripped, lines, map, remap) => {
+      let idx = map.get(stripped);
+      if (idx === undefined) { idx = lines.length + 1; lines.push(stripped); map.set(stripped, idx); }
+      remap.push(idx);
+    };
+    // A negative index counts backward from how many of that pool are
+    // declared so far — resolved here, before welding, against the ORIGINAL
+    // count at this point in the file, then looked up like any other index.
+    const resolve = (token, remap, countSoFar) => {
+      if (!token) return token;
+      const n = parseInt(token, 10);
+      if (!Number.isFinite(n) || n === 0) return token;
+      return String(n > 0 ? remap[n] : remap[countSoFar + n + 1]);
+    };
+
+    for (const raw of text.split(/\r?\n/)) {
+      const stripped = raw.trim();
+      if (stripped.startsWith('v ')) { pool(stripped, vLines, vMap, vRemap); continue; }
+      if (stripped.startsWith('vt ')) { pool(stripped, vtLines, vtMap, vtRemap); continue; }
+      if (stripped.startsWith('vn ')) { pool(stripped, vnLines, vnMap, vnRemap); continue; }
+      if (stripped.startsWith('f ')) {
+        const corners = stripped.slice(2).trim().split(/\s+/).map((corner) => {
+          const parts = corner.split('/');
+          if (parts[0]) parts[0] = resolve(parts[0], vRemap, vRemap.length - 1);
+          if (parts.length > 1 && parts[1]) parts[1] = resolve(parts[1], vtRemap, vtRemap.length - 1);
+          if (parts.length > 2 && parts[2]) parts[2] = resolve(parts[2], vnRemap, vnRemap.length - 1);
+          return parts.join('/');
+        });
+        outLines.push(`f ${corners.join(' ')}`);
+        continue;
+      }
+      outLines.push(raw);
+    }
+    // Where in the file the deduped pools land does not matter to obj.js —
+    // only the order of `o`/`g`/`f` lines relative to each other does, and
+    // that is exactly what outLines kept.
+    return [...vLines, ...vtLines, ...vnLines, ...outLines].join('\n');
+  }
+
+  /** Shift one face-corner index onto the merged file's running count. A
+   * positive index is local to its own fragment (OBJ counts from 1 at the
+   * top of the file it was written in) and moves by that fragment's starting
+   * offset; a negative one already counts backward from "vertices declared
+   * so far", which is still the right answer once "so far" spans the whole
+   * merged file rather than just this fragment. */
+  function shiftIndex(token, base, countSoFar) {
+    if (!token) return token;
+    const n = parseInt(token, 10);
+    if (!Number.isFinite(n) || n === 0) return token;
+    return String(n > 0 ? n + base : countSoFar + n + 1);
+  }
+
+  /** Rewrite one `f` line's indices, preserving its `v`, `v/vt` or `v//vn`
+   * shape exactly — an empty UV or normal field must stay empty. */
+  function rewriteFace(line, counts, base) {
+    const corners = line.slice(2).trim().split(/\s+/);
+    const out = corners.map((corner) => {
+      const parts = corner.split('/');
+      if (parts[0]) parts[0] = shiftIndex(parts[0], base.v, counts.v);
+      if (parts.length > 1 && parts[1]) parts[1] = shiftIndex(parts[1], base.vt, counts.vt);
+      if (parts.length > 2 && parts[2]) parts[2] = shiftIndex(parts[2], base.vn, counts.vn);
+      return parts.join('/');
+    });
+    return `f ${out.join(' ')}`;
+  }
+
+  /**
+   * Concatenate fragments' OBJ text into one valid multi-part OBJ.
+   *
+   * `texts` is `[{ name, text }]` in the order to combine. `mtllib` and
+   * `usemtl` lines pass through unchanged — a shared material name across
+   * fragments already resolves to one material in obj.js's own reader — and
+   * so does everything else that is not a vertex pool or a face.
+   */
+  function mergeObjText(texts) {
+    const counts = { v: 0, vt: 0, vn: 0 };
+    const usedNames = new Set();
+    const parts = [];
+    for (const { text } of texts) {
+      const base = { v: counts.v, vt: counts.vt, vn: counts.vn };
+      const lines = weldFragmentText(text).split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const stripped = lines[i].trim();
+        if (stripped.startsWith('v ')) { counts.v++; continue; }
+        if (stripped.startsWith('vt ')) { counts.vt++; continue; }
+        if (stripped.startsWith('vn ')) { counts.vn++; continue; }
+        if (stripped.startsWith('o ') || stripped.startsWith('g ')) {
+          // Two fragments naming the same part would otherwise be read as one
+          // part split across the file — obj.js only starts a new piece when
+          // the name changes — so a repeat gets disambiguated here.
+          const wanted = stripped.slice(2).trim();
+          let unique = wanted;
+          let n = 2;
+          while (usedNames.has(unique)) unique = `${wanted} (${n++})`;
+          usedNames.add(unique);
+          lines[i] = `${stripped[0]} ${unique}`;
+          continue;
+        }
+        if (stripped.startsWith('f ')) lines[i] = rewriteFace(stripped, counts, base);
+      }
+      parts.push(lines.join('\n'));
+    }
+    return parts.join('\n');
+  }
+
+  return { MIN_GROUP, fragmentKey, groupFragments, weldFragmentText, mergeObjText };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = FbxObjMerge;
+
 // ---- dae.js ------------------------------------------------------------
 /* Reader for COLLADA `.dae`, the format BeamNG.drive ships its cars in.
  *
@@ -3655,6 +3867,7 @@ const FbxGltfIn = (function () {
     'KHR_draco_mesh_compression', 'KHR_texture_basisu', 'KHR_materials_ior',
     'KHR_materials_specular', 'KHR_materials_transmission',
     'KHR_materials_emissive_strength', 'KHR_materials_pbrSpecularGlossiness',
+    'KHR_texture_transform', 'KHR_materials_clearcoat',
   ]);
 
   const COMPONENT_NAMES = {
@@ -3856,6 +4069,48 @@ const FbxGltfIn = (function () {
     let nextUid = 1000;
     const uid = () => ++nextUid;
 
+    /**
+     * How a map is placed on the surface, where the file moves it.
+     *
+     * `KHR_texture_transform` scales and shifts the coordinates a map is read
+     * at, and a file that uses it means its UVs to be read no other way: this
+     * TVR's body is one 2048 atlas its paint occupies a twentieth of, with
+     * UVs running 0 to 20 across and -39 to -19 down and a scale of 0.05 to
+     * bring them back. Ignored, the atlas tiles twenty times over every panel
+     * and the car comes up in noise rather than in its livery — 2 materials
+     * of its 40, and they are the body and the wing.
+     *
+     * The two spaces differ in which way V runs, and the transform has to be
+     * restated in the one it will be read in rather than copied across. A
+     * coordinate is flipped on the way in, so `v` here is `1 - v` there, and
+     * a scale and offset applied the other way round come out as the same
+     * scale with the offset measured from the far edge.
+     *
+     * A rotation has no such restatement — it would need a matrix where this
+     * carries two pairs of numbers — so one is said to be lost rather than
+     * quietly applied as if it were not there. Said by the caller and not
+     * here: this answers the same map twice, once as it is written and once
+     * as the material's maps are held against one another, and a warning
+     * raised from inside it would arrive twice for the one texture.
+     */
+    function uvTransform(entry) {
+      const stated = ((entry || {}).extensions || {}).KHR_texture_transform;
+      if (!stated) return null;
+      // The extension's own defaults for anything it leaves out, so a
+      // half-written transform moves the map rather than collapsing it into
+      // its first texel.
+      const at = (values, index, fallback) => {
+        const value = Array.isArray(values) ? Number(values[index]) : NaN;
+        return Number.isFinite(value) ? value : fallback;
+      };
+      const sx = at(stated.scale, 0, 1);
+      const sy = at(stated.scale, 1, 1);
+      const ox = at(stated.offset, 0, 0);
+      const oy = at(stated.offset, 1, 0);
+      if (sx === 1 && sy === 1 && ox === 0 && oy === 0) return null;
+      return { scale: [sx, sy], offset: [ox, 1 - oy - sy] };
+    }
+
     /** One glTF texture as the Texture and Video pair an FBX file holds. */
     function emitTexture(entry, property, materialUid) {
       const textureIndex = entry && entry.index;
@@ -3878,15 +4133,32 @@ const FbxGltfIn = (function () {
       // A sampler it leaves out repeats, which is glTF's own default.
       const sampler = (json.samplers || [])[texture.sampler];
       const wrap = (mode) => I(mode === 33071 ? 1 : 0);
+      const placed = [
+        p70('WrapModeU', 'enum', wrap(sampler && sampler.wrapS)),
+        p70('WrapModeV', 'enum', wrap(sampler && sampler.wrapT)),
+      ];
+      const uv = uvTransform(entry);
+      if (uv) {
+        placed.push(p70('Scaling', 'Vector', D(uv.scale[0]), D(uv.scale[1]), D(1)));
+        placed.push(p70('Translation', 'Vector',
+          D(uv.offset[0]), D(uv.offset[1]), D(0)));
+      }
+      /* And a rotation said to be lost, here, where a texture is written
+       * once — whether or not anything else moved. A transform that only
+       * turns the map round leaves the scale and the offset at the identity,
+       * so it is carried as nothing at all, and a livery read back lying on
+       * its side with the file saying nothing is worse than one lying on its
+       * side with the file saying so. */
+      if (((entry.extensions || {}).KHR_texture_transform || {}).rotation) {
+        warnings.push('a texture is placed with a rotation, which this reader'
+          + ' does not turn round — its scale and offset are read');
+      }
       objects.push(node('Texture', [L(textureUid), S(`${name}${CLASS_SEP}Texture`), S('')], [
         node('Type', [S('TextureVideoClip')]),
         node('Version', [I(202)]),
         node('FileName', [S(filename)]),
         node('RelativeFilename', [S(filename)]),
-        node('Properties70', [], [
-          p70('WrapModeU', 'enum', wrap(sampler && sampler.wrapS)),
-          p70('WrapModeV', 'enum', wrap(sampler && sampler.wrapT)),
-        ]),
+        node('Properties70', [], placed),
       ]));
       const video = [
         node('Type', [S('Clip')]),
@@ -3974,6 +4246,23 @@ const FbxGltfIn = (function () {
       const emissive = [0, 1, 2].map((k) =>
         (glow[k] || 0) * (typeof glowStrength === 'number' ? glowStrength : 1));
 
+      /* The clear coat over the paint, where the file states one.
+       *
+       * A car's body is two surfaces and not one: a coloured base with a
+       * sharp clear mirror laid over it, and read as the base alone it comes
+       * out as flat plastic. glTF states it in an extension, an FBX in the
+       * `Coat` properties a Physical Material carries, and the reader beyond
+       * this takes it from those — so it is written in their spelling rather
+       * than kept in the extension's.
+       *
+       * The roughness goes back to an exponent the same way every other
+       * roughness here does, so the one reading serves both. */
+      const clearcoat = extensions.KHR_materials_clearcoat || {};
+      const coat = typeof clearcoat.clearcoatFactor === 'number'
+        ? Math.min(Math.max(clearcoat.clearcoatFactor, 0), 1) : 0;
+      const coatRoughness = typeof clearcoat.clearcoatRoughnessFactor === 'number'
+        ? Math.min(Math.max(clearcoat.clearcoatRoughnessFactor, 0), 1) : 0;
+
       const props = [
         p70('DiffuseColor', 'Color', ...diffuse.map(D)),
         /* And that the factors above are read through the pictures rather
@@ -3997,6 +4286,18 @@ const FbxGltfIn = (function () {
         props.push(p70('AlphaCutoff', 'Number', D(material.alphaCutoff)));
       }
       if (transmission > 0) props.push(p70('Transmission', 'Number', D(transmission)));
+      if (coat > 0) {
+        /* With the index of refraction the coat is defined at beside it. The
+         * extension states how much coat there is and fixes what it reflects
+         * at the 4% of a clear lacquer; the reading beyond this multiplies the
+         * two, and a coat written without the second comes back a mirror —
+         * this TVR's paint states a full coat, and read that way the car is
+         * chrome with a livery somewhere under it. */
+        props.push(p70('CoatColor', 'Color', D(coat), D(coat), D(coat)));
+        props.push(p70('CoatIor', 'Number', D(1.5)));
+        props.push(p70('CoatShininess', 'Number',
+          D(2 / Math.max(coatRoughness ** 4, 1e-6) - 2)));
+      }
       /* And whatever the writer put under `extras`, which is where a material
        * richer than glTF describes keeps the rest of itself.
        *
@@ -4053,6 +4354,31 @@ const FbxGltfIn = (function () {
       for (const [entry, property] of maps) {
         emitTexture(entry, property, id);
       }
+      /* And whether they agree about where they sit.
+       *
+       * glTF states a placement per map, and what is drawn from here on is one
+       * per material: a surface has one set of coordinates, and the map and
+       * the relief that goes with it have to land on the same texels. Every
+       * writer that states a placement states the same one across a material's
+       * maps — it is the material's own packing, not the map's — so this is
+       * said rather than worked around, and the base colour's is the one that
+       * stands.
+       *
+       * A map that states no placement states the identity, and is counted as
+       * such rather than passed over: a base colour left where it was beside
+       * a normal map scaled to a twentieth is exactly this disagreement, and
+       * it is the worse way round of it — the base colour's is the placement
+       * that stands, so it is the relief that ends up tiled across the panel.
+       * Only a map the material does not wear at all is left out. */
+      const placements = maps.filter(([entry]) => entry).map(([entry]) => {
+        const uv = uvTransform(entry);
+        return uv ? uv.scale.concat(uv.offset).join() : 'identity';
+      });
+      if (new Set(placements).size > 1) {
+        warnings.push(`material ${index} places its maps on their pictures`
+          + ' differently from one another — the placement its base colour'
+          + ' states is the one drawn');
+      }
       return id;
     });
 
@@ -4063,7 +4389,7 @@ const FbxGltfIn = (function () {
     const meshParts = (json.meshes || []).map((mesh, meshIndex) =>
       (mesh.primitives || []).map((primitive, primitiveIndex) => {
         const mode = primitive.mode === undefined ? 4 : primitive.mode;
-        if (mode !== 4) {
+        if (mode !== 4 && mode !== 1) {
           warnings.push(`mesh ${meshIndex} uses drawing mode ${mode}, which this reader `
             + 'does not turn into polygons');
           return null;
@@ -4091,22 +4417,39 @@ const FbxGltfIn = (function () {
           indices = new Array(vertexCount);
           for (let i = 0; i < vertexCount; i++) indices[i] = i;
         }
-        if (indices.length < 3) {
+        // A run, as FBX stores it: the last of each face's corners — or, for
+        // a line list, the second point of each segment — is its complement,
+        // which is how a reader tells one run from the next without a count
+        // beside it.
+        const runLength = mode === 1 ? 2 : 3;
+        if (indices.length < runLength) {
           triangleless++;
           return null;
         }
-        // A polygon run, as FBX writes it: the last corner of each triangle
-        // is stored as its complement.
-        const polygons = new Array(indices.length);
-        for (let i = 0; i + 2 < indices.length; i += 3) {
-          polygons[i] = indices[i];
-          polygons[i + 1] = indices[i + 1];
-          polygons[i + 2] = ~indices[i + 2];
+        const runs = new Array(indices.length);
+        for (let i = 0; i + runLength - 1 < indices.length; i += runLength) {
+          for (let j = 0; j < runLength - 1; j++) runs[i + j] = indices[i + j];
+          runs[i + runLength - 1] = ~indices[i + runLength - 1];
+        }
+
+        if (mode === 1) {
+          // LINES has no faces to shade, so there is nothing here beyond the
+          // points themselves: no normals, no UVs, no material layer.
+          const label = mesh.name || `mesh${meshIndex}`;
+          const suffix = (mesh.primitives || []).length > 1 ? `/${primitiveIndex}` : '';
+          const geometryUid = uid();
+          objects.push(node('Geometry',
+            [L(geometryUid), S(`${label}${suffix}${CLASS_SEP}Geometry`), S('Line')], [
+              node('Vertices', [array('d', positions)]),
+              node('PointsIndex', [array('i', runs)]),
+              node('GeometryVersion', [I(124)]),
+            ]));
+          return { geometryUid, material: primitive.material, label: label + suffix };
         }
 
         const geometry = [
           node('Vertices', [array('d', positions)]),
-          node('PolygonVertexIndex', [array('i', polygons)]),
+          node('PolygonVertexIndex', [array('i', runs)]),
           node('GeometryVersion', [I(124)]),
         ];
         const normals = decoded ? decoded.normals
@@ -4216,7 +4559,7 @@ const FbxGltfIn = (function () {
           : Math.floor(accessorLength(json, (primitive.attributes || {}).POSITION) / 3)
         ) / 3), 0), 0);
 
-    if (triangleless) warnings.push(`${triangleless} primitive(s) held no triangles`);
+    if (triangleless) warnings.push(`${triangleless} primitive(s) held too few indices to draw`);
     if (compressed) {
       warnings.push(`${compressed} mesh part(s) are compressed with Draco and `
         + 'would not decompress, so their geometry is missing');
@@ -10614,6 +10957,35 @@ const FbxAnalyze = (function () {
   }
 
   /**
+   * Where on the picture a texture is read, where the file moves it.
+   *
+   * An FBX texture states a `Scaling` and a `Translation` of its own, in the
+   * texture's space rather than the model's: the coordinate a surface carries
+   * is multiplied by the one and shifted by the other before the picture is
+   * sampled. It is how a map covering a twentieth of an atlas is addressed by
+   * UVs that run across the whole of it — glTF says the same thing under
+   * `KHR_texture_transform`, and a reader that drops it draws the atlas tiled
+   * twenty times over instead of the panel that was meant.
+   *
+   * Only the two axes that mean anything for a picture are read. Null for a
+   * texture that states neither, and for one that states the identity, so
+   * nothing downstream has to tell "placed where it was" from "not placed".
+   */
+  function uvTransform(props) {
+    const pair = (value, fallback) => {
+      if (typeof value === 'number') return [value, value];
+      if (!Array.isArray(value)) return null;
+      const x = typeof value[0] === 'number' ? value[0] : fallback;
+      const y = typeof value[1] === 'number' ? value[1] : fallback;
+      return [x, y];
+    };
+    const scale = pair(props.Scaling, 1) || [1, 1];
+    const offset = pair(props.Translation, 0) || [0, 0];
+    if (scale[0] === 1 && scale[1] === 1 && offset[0] === 0 && offset[1] === 0) return null;
+    return { uvScale: scale, uvOffset: offset };
+  }
+
+  /**
    * The physically based parameters, under the names exporters spell them.
    *
    * A material carries its renderer's own parameter block beside the Phong
@@ -10839,13 +11211,29 @@ const FbxAnalyze = (function () {
      */
     const additive = number(source.isAdditive, 0) > 0;
 
+    /* How much of the surface is there.
+     *
+     * `Opacity` says it outright and is read first, because
+     * `TransparencyFactor` does not always mean what it reads as. The SDK
+     * defines the transparency as `TransparentColor` multiplied by that
+     * factor, and exporters split on it: the Mercedes writes the transparency
+     * into the factor and a tint into the colour — 0.749 against an opacity
+     * of 0.251 — while a Maya export writes the transparency into the colour
+     * and leaves the factor at 1 throughout, glass and body panel alike. Read
+     * as the transparency itself, that second file is a car with every one of
+     * its 65 materials seen through.
+     *
+     * Both state `Opacity`, and on both it is right. Only where nothing does
+     * is the factor read on its own — which is what a file states when it has
+     * a single sheet of glass and nothing else to say about it.
+     */
     let opacity;
     if (pbr.opacity !== undefined && scalar(pbr.opacity) !== null) {
       opacity = scalar(pbr.opacity);
     } else if (pbr.transparency !== undefined && scalar(pbr.transparency) !== null) {
       opacity = 1 - scalar(pbr.transparency);
     } else {
-      opacity = 1 - number(source.TransparencyFactor, 1 - number(source.Opacity, 1));
+      opacity = number(source.Opacity, 1 - number(source.TransparencyFactor, 0));
     }
 
 
@@ -11228,7 +11616,7 @@ const FbxAnalyze = (function () {
     analyze, describeVersion, splitObjectName, properties, arrayLength, scalarValues,
     child, childAll, pathValue, findGeometry, findAllGeometry, FBX_TIME_UNIT,
     propertyTemplates, resolvedProperties, materialAppearance, drivesBaseColour,
-    textureSlot, wrapModes,
+    textureSlot, wrapModes, uvTransform,
   };
 })();
 
@@ -11933,18 +12321,36 @@ const FbxGltf = (function () {
     if (out.alphaMode === 'MASK' && typeof entry.alphaCutoff === 'number') {
       out.alphaCutoff = Math.min(Math.max(entry.alphaCutoff, 0), 1);
     }
+    /* Where on its picture each of this material's maps is read.
+     *
+     * Written back the way glTF states it, which is not the way it was read:
+     * the two spaces run V opposite ways, so the scale carries across and the
+     * offset is measured from the other edge. A material that states no
+     * placement writes none, which is all but the files that pack several
+     * maps into one picture — and for those it is the difference between a
+     * panel and the whole atlas tiled across it.
+     */
+    const uvScale = Array.isArray(entry.uvScale) ? entry.uvScale : null;
+    const uvOffset = Array.isArray(entry.uvOffset) ? entry.uvOffset : null;
+    const placement = uvScale && uvOffset ? {
+      KHR_texture_transform: {
+        offset: [uvOffset[0], 1 - uvOffset[1] - uvScale[1]],
+        scale: [uvScale[0], uvScale[1]],
+      },
+    } : null;
+    const placed = (index) => (placement ? { index, extensions: placement } : { index });
     if (at.baseColor >= 0) {
-      out.pbrMetallicRoughness.baseColorTexture = { index: at.baseColor };
+      out.pbrMetallicRoughness.baseColorTexture = placed(at.baseColor);
     }
     // The maps this tool does not edit, written back exactly as they came in.
     // Nothing here is decoded or shown: an index and its image are the whole
     // of it, and a normal map that survives the round trip is the difference
     // between a shut line and a stripe painted on the panel.
     if (at.metallicRoughness >= 0) {
-      out.pbrMetallicRoughness.metallicRoughnessTexture = { index: at.metallicRoughness };
+      out.pbrMetallicRoughness.metallicRoughnessTexture = placed(at.metallicRoughness);
     }
-    if (at.normal >= 0) out.normalTexture = { index: at.normal };
-    if (at.occlusion >= 0) out.occlusionTexture = { index: at.occlusion };
+    if (at.normal >= 0) out.normalTexture = placed(at.normal);
+    if (at.occlusion >= 0) out.occlusionTexture = placed(at.occlusion);
     /* An emissive past white, which glTF's own factor cannot hold.
      *
      * The factor is defined inside the unit range, and a game states 15 for a
@@ -11958,7 +12364,7 @@ const FbxGltf = (function () {
       const peak = Math.max(emissive[0], emissive[1], emissive[2]);
       const strength = peak > 1 ? peak : 1;
       out.emissiveFactor = emissive.map((c) => Math.min(Math.max(c / strength, 0), 1));
-      if (at.emissive >= 0) out.emissiveTexture = { index: at.emissive };
+      if (at.emissive >= 0) out.emissiveTexture = placed(at.emissive);
       if (strength > 1) {
         out.extensions = out.extensions || {};
         out.extensions.KHR_materials_emissive_strength = { emissiveStrength: strength };
@@ -11998,6 +12404,26 @@ const FbxGltf = (function () {
     if (through > 0) {
       out.extensions = out.extensions || {};
       out.extensions.KHR_materials_transmission = { transmissionFactor: through };
+    }
+    /* And the clear coat over the paint, which is the other surface a car's
+     * body has. glTF states it in an extension of its own; without it a
+     * painted panel is written as the base alone and comes back flat.
+     *
+     * The two say it differently. Here a coat is what it reflects head-on,
+     * which for a clear lacquer is the 4% any dielectric has; the extension
+     * says how much coat there is and fixes the 4% itself. So the factor is
+     * the reflectance over that, and a coat that reflects more than a lacquer
+     * does is a full coat rather than a factor above one, which the extension
+     * does not define. */
+    const coat = typeof entry.coat === 'number'
+      ? Math.min(Math.max(entry.coat, 0), 1) : 0;
+    if (coat > 0) {
+      out.extensions = out.extensions || {};
+      out.extensions.KHR_materials_clearcoat = {
+        clearcoatFactor: Math.min(coat / 0.04, 1),
+        clearcoatRoughnessFactor: typeof entry.coatRoughness === 'number'
+          ? Math.min(Math.max(entry.coatRoughness, 0), 1) : 0,
+      };
     }
     /* And everything else the file said, under `extras`.
      *
@@ -12350,10 +12776,23 @@ const FbxGltf = (function () {
     if (children.length) root.children = children;
 
     if (!json.materials.length) delete json.materials;
+    /* Every extension anything in the file leans on, wherever it sits.
+     *
+     * Not the material's own block alone: a map's placement is stated on the
+     * texture reference inside it, and a reader that honours `extensionsUsed`
+     * would pass over an extension the file never declared. */
     const used = new Set();
-    for (const m of json.materials || []) {
-      for (const key of Object.keys(m.extensions || {})) used.add(key);
-    }
+    (function collect(value) {
+      if (!value || typeof value !== 'object') return;
+      if (Array.isArray(value)) {
+        for (const item of value) collect(item);
+        return;
+      }
+      for (const [key, held] of Object.entries(value)) {
+        if (key === 'extensions') for (const name of Object.keys(held || {})) used.add(name);
+        else collect(held);
+      }
+    }(json.materials || []));
     if (used.size) json.extensionsUsed = [...used];
     json.buffers.push({ byteLength: offset });
 
@@ -12789,7 +13228,15 @@ const FbxOut = (function () {
           ]));
         videos.set(image.bytes, videoUid);
       }
-      const key = `${videoUid}|${image.wrapS}|${image.wrapT}`;
+      /* Where on the picture the surface is read, for a file that addresses a
+       * map through coordinates that are not the map's own. An FBX texture
+       * states it as a `Scaling` and a `Translation` of its own; dropped, a
+       * panel that occupies a twentieth of an atlas comes back with the whole
+       * atlas tiled across it. */
+      const placement = Array.isArray(image.uvScale) && Array.isArray(image.uvOffset)
+        ? { scale: image.uvScale, offset: image.uvOffset } : null;
+      const key = `${videoUid}|${image.wrapS}|${image.wrapT}`
+        + `|${placement ? placement.scale.concat(placement.offset).join() : ''}`;
       if (wrapped.has(key)) return wrapped.get(key);
       const textureUid = build.uid();
       build.objects.push(node('Texture',
@@ -12803,6 +13250,12 @@ const FbxOut = (function () {
             // glTF numbers them; 33071 is glTF's CLAMP_TO_EDGE.
             p70('WrapModeU', 'enum', I(image.wrapS === 33071 ? 1 : 0)),
             p70('WrapModeV', 'enum', I(image.wrapT === 33071 ? 1 : 0)),
+            ...(placement ? [
+              p70('Scaling', 'Vector',
+                D(placement.scale[0]), D(placement.scale[1]), D(1)),
+              p70('Translation', 'Vector',
+                D(placement.offset[0]), D(placement.offset[1]), D(0)),
+            ] : []),
           ]),
         ]));
       build.connect('OO', videoUid, textureUid);
@@ -14122,7 +14575,7 @@ const FbxViewer = (function () {
    * busiest of the 135 cars to hand states sixteen. */
   const MAX_LIGHTS = 24;
 
-  const PALETTE_ROWS = 11;
+  const PALETTE_ROWS = 12;
 
   /* The line round the part picked with the mouse: how far out it reaches, in
    * pixels of the canvas as it is shown, and what colour it is. Orange, which
@@ -14833,6 +15286,25 @@ ${SHADOW_LOOKUP}
     // The material index is a whole number carried in a float attribute.
     int slot = clamp(int(vMaterial + 0.5), 0, max(uPaletteSize - 1, 0));
 
+    /* Where on its pictures this surface is read.
+     *
+     * A file may address a map through coordinates that are not the map's
+     * own: a Sketchfab car's body carries UVs running 0 to 20 across an
+     * atlas its paint occupies a twentieth of, with the scale that brings
+     * them back stated beside the picture. Read without it the atlas tiles
+     * twenty times over the panel and the car comes up in noise.
+     *
+     * One placement per material, applied wherever the surface is sampled, so
+     * a map and the relief that goes with it stay on the same texels. Row 11
+     * is a scale and an offset; a material that states none carries the
+     * identity and reads exactly as it did.
+     */
+    vec2 uv = vUv;
+    if (uPaletteSize > 0) {
+      vec4 placed = texelFetch(uPalette, ivec2(slot, 11), 0);
+      uv = vUv * placed.xy + placed.zw;
+    }
+
     /* What the surface is shaped like between its own vertices.
      *
      * The fourth row says which map, how strongly, and which of the two kinds
@@ -14866,7 +15338,7 @@ ${SHADOW_LOOKUP}
       vec3 tangentNormal = vec3(0.0, 0.0, 1.0);
       bool shaped = false;
       if (bumpLayer >= 0) {
-        vec3 uvw = vec3(vUv * tiling.y, float(bumpLayer));
+        vec3 uvw = vec3(uv * tiling.y, float(bumpLayer));
         shaped = true;
         if (relief.b > 0.5) {
           tangentNormal = texture(uBump, uvw).xyz * 2.0 - 1.0;
@@ -14899,12 +15371,12 @@ ${SHADOW_LOOKUP}
       int fineLayer = int(fine.r + 0.5) - 1;
       if (fineLayer >= 0 && fine.g > 0.0) {
         vec3 fineNormal = texture(uNormalDetail,
-          vec3(vUv * max(grain.g, 1e-4), float(fineLayer))).xyz * 2.0 - 1.0;
+          vec3(uv * max(grain.g, 1e-4), float(fineLayer))).xyz * 2.0 - 1.0;
         tangentNormal = vec3(tangentNormal.xy + fineNormal.xy * fine.g, tangentNormal.z);
         shaped = true;
       }
       if (shaped && dot(tangentNormal, tangentNormal) > 1e-8) {
-        mat3 frame = surfaceFrame(normal, vViewPosition, vUv);
+        mat3 frame = surfaceFrame(normal, vViewPosition, uv);
         normal = normalize(frame * normalize(tangentNormal));
       }
     }
@@ -15022,7 +15494,7 @@ ${SHADOW_LOOKUP}
         // and viewers treat it — unless the material says the colour is a tint
         // to be multiplied through it, which is how a car's paint is stated.
         // The sampler is sRGB, so this is already linear.
-        vec4 painted = texture(uTextures, vec3(vUv * tiling.x, float(layer)));
+        vec4 painted = texture(uTextures, vec3(uv * tiling.x, float(layer)));
         albedo = tinted ? painted.rgb * albedo : painted.rgb;
         /* …and its fourth channel is how much of the surface is there, for a
          * material that said that is where its transparency lives.
@@ -15055,7 +15527,7 @@ ${SHADOW_LOOKUP}
         int detailLayer = int(grain.r + 0.5) - 1;
         if (detailLayer >= 0) {
           vec3 tiled = texture(uDetail,
-            vec3(vUv * max(grain.g, 1e-4), float(detailLayer))).rgb;
+            vec3(uv * max(grain.g, 1e-4), float(detailLayer))).rgb;
           albedo *= clamp(tiled * grain.b, 0.0, 4.0);
         }
       }
@@ -15090,7 +15562,7 @@ ${SHADOW_LOOKUP}
       if (uUseTextures == 1 && finishLayer >= 0) {
         // glTF keeps roughness in green and metalness in blue, each of them
         // multiplying the factor stated beside it.
-        vec3 mr = texture(uFinish, vec3(vUv, float(finishLayer))).rgb;
+        vec3 mr = texture(uFinish, vec3(uv, float(finishLayer))).rgb;
         metalness = clamp(conductor * mr.b, 0.0, 1.0);
         roughness = clamp(roughness * mr.g, 0.05, 1.0);
       }
@@ -15217,7 +15689,7 @@ ${SHADOW_LOOKUP}
       vec4 finishRow = texelFetch(uPalette, ivec2(slot, 9), 0);
       int acMapsLayer = int(finishRow.b + 0.5) - 1;
       if (acMapsLayer >= 0) {
-        vec2 maps = texture(uAcMaps, vec3(vUv, float(acMapsLayer))).rg;
+        vec2 maps = texture(uAcMaps, vec3(uv, float(acMapsLayer))).rg;
         sunSpecular *= maps.r;
         /* The green multiplies the exponent the material states, and this
          * renderer works in a roughness. The two meet through the fourth root
@@ -15348,7 +15820,7 @@ ${SHADOW_LOOKUP}
       glow = max(given.rgb, vec3(0.0));
       int glowLayer = int(given.a + 0.5) - 1;
       if (uUseTextures == 1 && glowLayer >= 0 && glow != vec3(0.0)) {
-        glow *= texture(uGlow, vec3(vUv, float(glowLayer))).rgb;
+        glow *= texture(uGlow, vec3(uv, float(glowLayer))).rgb;
       }
     }
 
@@ -16225,6 +16697,20 @@ ${SHADOW_LOOKUP}
           ? Math.max(1e-4, ac.diffuseTiling) : 1;
         data[(width * 10 + i) * 4 + 1] = ac && typeof ac.normalTiling === 'number'
           ? Math.max(1e-4, ac.normalTiling) : 1;
+        /* And where on its pictures the surface is read at all, for a file
+         * that addresses a map through coordinates that are not the map's own.
+         *
+         * A scale and an offset, the identity for everything that states
+         * neither — which is every FBX and every glTF but the ones written by
+         * a tool that packs several maps into one picture. A Sketchfab car
+         * states a twentieth on its body: its UVs run across an atlas twenty
+         * times over, and the scale is what brings them back onto the panel. */
+        const uvScale = Array.isArray(material.uvScale) ? material.uvScale : null;
+        const uvOffset = Array.isArray(material.uvOffset) ? material.uvOffset : null;
+        data[(width * 11 + i) * 4] = uvScale && typeof uvScale[0] === 'number' ? uvScale[0] : 1;
+        data[(width * 11 + i) * 4 + 1] = uvScale && typeof uvScale[1] === 'number' ? uvScale[1] : 1;
+        data[(width * 11 + i) * 4 + 2] = uvOffset && typeof uvOffset[0] === 'number' ? uvOffset[0] : 0;
+        data[(width * 11 + i) * 4 + 3] = uvOffset && typeof uvOffset[1] === 'number' ? uvOffset[1] : 0;
         if (opacity < OPAQUE || mode === 1) {
           this.hasTransparency = true;
           this.transparentMaterials++;
@@ -17568,6 +18054,33 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     return { list: kept, left: list.length - kept.length };
   }
 
+  /* -------------------------------------------------- numbered OBJ fragments
+   *
+   * See objmerge.js for why this exists: a per-part OBJ dump arrives as many
+   * small files, none of them the whole model, and the multi-format picker
+   * below would otherwise keep the single richest one and discard the rest.
+   */
+
+  /** Read a fragment group's files and fold each into one merged synthetic
+   * `.obj` File, so the picker below sees one candidate instead of hundreds. */
+  async function mergeFragmentGroups(files) {
+    const objNames = files.filter((f) => /\.obj$/i.test(f.name)).map((f) => f.name);
+    const { fragments } = FbxObjMerge.groupFragments(objNames);
+    if (!fragments.length) return files;
+    const byName = new Map(files.map((f) => [f.name, f]));
+    const merging = new Set(fragments.flatMap((g) => g.names));
+    const out = files.filter((f) => !merging.has(f.name));
+    for (const group of fragments) {
+      setStatus(`Merging ${group.names.length.toLocaleString()} "${group.stem}" fragments…`);
+      await nextFrame();
+      const texts = [];
+      for (const name of group.names) texts.push({ name, text: await byName.get(name).text() });
+      const merged = FbxObjMerge.mergeObjText(texts);
+      out.push(new File([merged], `${group.stem}.obj`, { type: 'text/plain' }));
+    }
+    return out;
+  }
+
   /* ------------------------------------------------- several formats at once
    *
    * A model is often downloaded as the same scene saved several ways, and the
@@ -17797,7 +18310,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     // extension worth the name still gets its turn, since that is how a model
     // saved under an odd name has always been opened.
     const candidates = list.filter((f) => !companions.has(f));
-    const models = candidates.filter((f) => MODEL_NAMES.test(f.name));
+    const rawModels = candidates.filter((f) => MODEL_NAMES.test(f.name));
+    const models = await mergeFragmentGroups(rawModels);
     // Several savings of the same scene: read them all and open the one with
     // the most to draw, taking materials from whichever has the most maps.
     if (models.length > 1) {
@@ -20686,8 +21200,17 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
       return image;
     });
 
+    /* The picture with what the record said about reading it: how it wraps,
+     * and where on it the surface is read for a file that moves the map. Both
+     * belong to the binding rather than to the bytes, and both are a visible
+     * change on the car if they are dropped — a tiling tread comes back
+     * clamped, and a panel addressed through an atlas comes back tiled. */
     const withWrap = (image, request) => ({
-      ...image, wrapS: request.wrapS, wrapT: request.wrapT,
+      ...image,
+      wrapS: request.wrapS,
+      wrapT: request.wrapT,
+      uvScale: request.uvScale || null,
+      uvOffset: request.uvOffset || null,
     });
 
     /**
@@ -21523,6 +22046,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     'ShininessExponent', 'ReflectionColor', 'ReflectionFactor', 'Metallic',
     'Roughness', 'AlphaMode', 'AlphaCutoff', 'Transmission', 'TintsTexture',
     'ShaderName',
+    /* The clear coat among them, which is read into `coat` and written back
+     * from there. Left out of this list it is carried twice — once as the
+     * reflectance the reading came to, once as the tint and the index of
+     * refraction a 3ds Max Physical Material states it with — and the second
+     * pair is applied to the first: a coat read at the 4% a lacquer has comes
+     * back at 0.0016, and a car's paint loses the sharp mirror that makes it
+     * paint after one trip through this tool. */
+    'CoatColor', 'CoatIor', 'CoatShininess',
   ]);
 
   /**
@@ -21610,6 +22141,18 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     const look = FbxAnalyze.materialAppearance(props);
     const maps = materialTextures(material, resolve, info.connections);
     const { baseColor, ...rest } = maps;
+    /* Where on their pictures this material's maps are read.
+     *
+     * Stated per map by both formats that state it at all, and taken here
+     * from whichever of them says so — the base colour first, since that is
+     * the one that is drawn. A material's maps share the surface's own
+     * coordinates and a file that moves one moves all of them: this TVR's
+     * body states the same twentieth-scale on its paint as on the panel map
+     * beside it, and Blender and Sketchfab both write it that way round.
+     * One placement per material is what the shader can carry, and carrying
+     * the base colour's is carrying the one that would otherwise be wrong. */
+    const placement = [baseColor, ...Object.values(rest)]
+      .find((map) => map && map.uvScale) || null;
     return {
       name: material.displayName,
       uid: material.uid,
@@ -21657,6 +22200,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
         alphaCutoff: look.alphaCutoff,
       },
       texture: baseColor || null,
+      // How that picture is placed on the surface, where the file moves it.
+      uvScale: placement ? placement.uvScale.slice() : null,
+      uvOffset: placement ? placement.uvOffset.slice() : null,
       /* How many times the grain is tiled across the surface.
        *
        * The game states it beside the map, and it is the whole of what makes a
@@ -21858,8 +22404,12 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
       if (!bound) continue;
       const image = imageBehind(bound, resolve, connections, new Set());
       if (!image) continue;
-      const wrap = FbxAnalyze.wrapModes(FbxAnalyze.properties(bound.node));
-      out[slot] = { ...image, ...wrap, name: bound.displayName };
+      const placed = FbxAnalyze.properties(bound.node);
+      const wrap = FbxAnalyze.wrapModes(placed);
+      out[slot] = {
+        ...image, ...wrap, ...(FbxAnalyze.uvTransform(placed) || {}),
+        name: bound.displayName,
+      };
     }
     return out;
   }

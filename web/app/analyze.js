@@ -351,6 +351,35 @@ const FbxAnalyze = (function () {
   }
 
   /**
+   * Where on the picture a texture is read, where the file moves it.
+   *
+   * An FBX texture states a `Scaling` and a `Translation` of its own, in the
+   * texture's space rather than the model's: the coordinate a surface carries
+   * is multiplied by the one and shifted by the other before the picture is
+   * sampled. It is how a map covering a twentieth of an atlas is addressed by
+   * UVs that run across the whole of it — glTF says the same thing under
+   * `KHR_texture_transform`, and a reader that drops it draws the atlas tiled
+   * twenty times over instead of the panel that was meant.
+   *
+   * Only the two axes that mean anything for a picture are read. Null for a
+   * texture that states neither, and for one that states the identity, so
+   * nothing downstream has to tell "placed where it was" from "not placed".
+   */
+  function uvTransform(props) {
+    const pair = (value, fallback) => {
+      if (typeof value === 'number') return [value, value];
+      if (!Array.isArray(value)) return null;
+      const x = typeof value[0] === 'number' ? value[0] : fallback;
+      const y = typeof value[1] === 'number' ? value[1] : fallback;
+      return [x, y];
+    };
+    const scale = pair(props.Scaling, 1) || [1, 1];
+    const offset = pair(props.Translation, 0) || [0, 0];
+    if (scale[0] === 1 && scale[1] === 1 && offset[0] === 0 && offset[1] === 0) return null;
+    return { uvScale: scale, uvOffset: offset };
+  }
+
+  /**
    * The physically based parameters, under the names exporters spell them.
    *
    * A material carries its renderer's own parameter block beside the Phong
@@ -576,13 +605,29 @@ const FbxAnalyze = (function () {
      */
     const additive = number(source.isAdditive, 0) > 0;
 
+    /* How much of the surface is there.
+     *
+     * `Opacity` says it outright and is read first, because
+     * `TransparencyFactor` does not always mean what it reads as. The SDK
+     * defines the transparency as `TransparentColor` multiplied by that
+     * factor, and exporters split on it: the Mercedes writes the transparency
+     * into the factor and a tint into the colour — 0.749 against an opacity
+     * of 0.251 — while a Maya export writes the transparency into the colour
+     * and leaves the factor at 1 throughout, glass and body panel alike. Read
+     * as the transparency itself, that second file is a car with every one of
+     * its 65 materials seen through.
+     *
+     * Both state `Opacity`, and on both it is right. Only where nothing does
+     * is the factor read on its own — which is what a file states when it has
+     * a single sheet of glass and nothing else to say about it.
+     */
     let opacity;
     if (pbr.opacity !== undefined && scalar(pbr.opacity) !== null) {
       opacity = scalar(pbr.opacity);
     } else if (pbr.transparency !== undefined && scalar(pbr.transparency) !== null) {
       opacity = 1 - scalar(pbr.transparency);
     } else {
-      opacity = 1 - number(source.TransparencyFactor, 1 - number(source.Opacity, 1));
+      opacity = number(source.Opacity, 1 - number(source.TransparencyFactor, 0));
     }
 
 
@@ -965,7 +1010,7 @@ const FbxAnalyze = (function () {
     analyze, describeVersion, splitObjectName, properties, arrayLength, scalarValues,
     child, childAll, pathValue, findGeometry, findAllGeometry, FBX_TIME_UNIT,
     propertyTemplates, resolvedProperties, materialAppearance, drivesBaseColour,
-    textureSlot, wrapModes,
+    textureSlot, wrapModes, uvTransform,
   };
 })();
 

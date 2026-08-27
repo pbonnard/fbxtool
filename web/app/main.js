@@ -312,6 +312,33 @@
     return { list: kept, left: list.length - kept.length };
   }
 
+  /* -------------------------------------------------- numbered OBJ fragments
+   *
+   * See objmerge.js for why this exists: a per-part OBJ dump arrives as many
+   * small files, none of them the whole model, and the multi-format picker
+   * below would otherwise keep the single richest one and discard the rest.
+   */
+
+  /** Read a fragment group's files and fold each into one merged synthetic
+   * `.obj` File, so the picker below sees one candidate instead of hundreds. */
+  async function mergeFragmentGroups(files) {
+    const objNames = files.filter((f) => /\.obj$/i.test(f.name)).map((f) => f.name);
+    const { fragments } = FbxObjMerge.groupFragments(objNames);
+    if (!fragments.length) return files;
+    const byName = new Map(files.map((f) => [f.name, f]));
+    const merging = new Set(fragments.flatMap((g) => g.names));
+    const out = files.filter((f) => !merging.has(f.name));
+    for (const group of fragments) {
+      setStatus(`Merging ${group.names.length.toLocaleString()} "${group.stem}" fragments…`);
+      await nextFrame();
+      const texts = [];
+      for (const name of group.names) texts.push({ name, text: await byName.get(name).text() });
+      const merged = FbxObjMerge.mergeObjText(texts);
+      out.push(new File([merged], `${group.stem}.obj`, { type: 'text/plain' }));
+    }
+    return out;
+  }
+
   /* ------------------------------------------------- several formats at once
    *
    * A model is often downloaded as the same scene saved several ways, and the
@@ -541,7 +568,8 @@
     // extension worth the name still gets its turn, since that is how a model
     // saved under an odd name has always been opened.
     const candidates = list.filter((f) => !companions.has(f));
-    const models = candidates.filter((f) => MODEL_NAMES.test(f.name));
+    const rawModels = candidates.filter((f) => MODEL_NAMES.test(f.name));
+    const models = await mergeFragmentGroups(rawModels);
     // Several savings of the same scene: read them all and open the one with
     // the most to draw, taking materials from whichever has the most maps.
     if (models.length > 1) {
@@ -3430,8 +3458,17 @@
       return image;
     });
 
+    /* The picture with what the record said about reading it: how it wraps,
+     * and where on it the surface is read for a file that moves the map. Both
+     * belong to the binding rather than to the bytes, and both are a visible
+     * change on the car if they are dropped — a tiling tread comes back
+     * clamped, and a panel addressed through an atlas comes back tiled. */
     const withWrap = (image, request) => ({
-      ...image, wrapS: request.wrapS, wrapT: request.wrapT,
+      ...image,
+      wrapS: request.wrapS,
+      wrapT: request.wrapT,
+      uvScale: request.uvScale || null,
+      uvOffset: request.uvOffset || null,
     });
 
     /**
@@ -4267,6 +4304,14 @@
     'ShininessExponent', 'ReflectionColor', 'ReflectionFactor', 'Metallic',
     'Roughness', 'AlphaMode', 'AlphaCutoff', 'Transmission', 'TintsTexture',
     'ShaderName',
+    /* The clear coat among them, which is read into `coat` and written back
+     * from there. Left out of this list it is carried twice — once as the
+     * reflectance the reading came to, once as the tint and the index of
+     * refraction a 3ds Max Physical Material states it with — and the second
+     * pair is applied to the first: a coat read at the 4% a lacquer has comes
+     * back at 0.0016, and a car's paint loses the sharp mirror that makes it
+     * paint after one trip through this tool. */
+    'CoatColor', 'CoatIor', 'CoatShininess',
   ]);
 
   /**
@@ -4354,6 +4399,18 @@
     const look = FbxAnalyze.materialAppearance(props);
     const maps = materialTextures(material, resolve, info.connections);
     const { baseColor, ...rest } = maps;
+    /* Where on their pictures this material's maps are read.
+     *
+     * Stated per map by both formats that state it at all, and taken here
+     * from whichever of them says so — the base colour first, since that is
+     * the one that is drawn. A material's maps share the surface's own
+     * coordinates and a file that moves one moves all of them: this TVR's
+     * body states the same twentieth-scale on its paint as on the panel map
+     * beside it, and Blender and Sketchfab both write it that way round.
+     * One placement per material is what the shader can carry, and carrying
+     * the base colour's is carrying the one that would otherwise be wrong. */
+    const placement = [baseColor, ...Object.values(rest)]
+      .find((map) => map && map.uvScale) || null;
     return {
       name: material.displayName,
       uid: material.uid,
@@ -4401,6 +4458,9 @@
         alphaCutoff: look.alphaCutoff,
       },
       texture: baseColor || null,
+      // How that picture is placed on the surface, where the file moves it.
+      uvScale: placement ? placement.uvScale.slice() : null,
+      uvOffset: placement ? placement.uvOffset.slice() : null,
       /* How many times the grain is tiled across the surface.
        *
        * The game states it beside the map, and it is the whole of what makes a
@@ -4602,8 +4662,12 @@
       if (!bound) continue;
       const image = imageBehind(bound, resolve, connections, new Set());
       if (!image) continue;
-      const wrap = FbxAnalyze.wrapModes(FbxAnalyze.properties(bound.node));
-      out[slot] = { ...image, ...wrap, name: bound.displayName };
+      const placed = FbxAnalyze.properties(bound.node);
+      const wrap = FbxAnalyze.wrapModes(placed);
+      out[slot] = {
+        ...image, ...wrap, ...(FbxAnalyze.uvTransform(placed) || {}),
+        name: bound.displayName,
+      };
     }
     return out;
   }
