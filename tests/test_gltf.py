@@ -293,7 +293,12 @@ def test_metallic_roughness_becomes_the_material_fbx_carries(glb):
     assert props["ShininessExponent"] == pytest.approx([wanted])
 
 
-def test_only_a_blended_material_is_transparent(glb):
+def test_opacity_is_the_stated_alpha_whichever_mode_declares_it(glb):
+    """glTF has OPAQUE and MASK ignore `baseColorFactor`'s alpha at render
+    time, but that is a rule about drawing the material, not about what the
+    file states — and reading it as 1.0 whenever the mode says so would lose
+    a number the file plainly wrote, with no way to tell a genuine white full
+    alpha apart from one silently substituted for something else."""
     doc = parse_bytes(glb)
     opacity = next([q.value for q in p.props[4:]]
                    for p in child(objects_of(doc, "Material")[0], "Properties70").children
@@ -306,7 +311,7 @@ def test_only_a_blended_material_is_transparent(glb):
     opacity = next([q.value for q in p.props[4:]]
                    for p in child(objects_of(doc, "Material")[0], "Properties70").children
                    if p.props[0].value == "Opacity")
-    assert opacity == pytest.approx([1.0])
+    assert opacity == pytest.approx([fb.GLTF_BASE_COLOR[3]])
 
 
 def test_a_reflectance_of_its_own_comes_from_the_specular_extension():
@@ -373,8 +378,8 @@ def test_an_index_of_refraction_sets_what_a_dielectric_reflects():
 
 
 def test_what_a_material_lets_through_is_kept_beside_its_opacity():
-    """Glass is written as transmission over a material that is not blended at
-    all, so a reader that looks only at alpha draws it solid.
+    """Glass is written as transmission over a material that may not even be
+    blended, so a reader that looks only at alpha draws it solid.
 
     The two are kept apart rather than folded together because they answer
     different questions — how much of the surface is there, and how much of the
@@ -388,9 +393,10 @@ def test_what_a_material_lets_through_is_kept_beside_its_opacity():
         "KHR_materials_transmission": {"transmissionFactor": 0.9},
     }
     props = _material_props(parse_gltf(json.dumps(document).encode()))
-    # Not blended, so the whole of the surface is there; nine tenths of the
-    # light goes through it all the same.
-    assert props["Opacity"] == pytest.approx([1.0])
+    # Not blended, so `baseColorFactor`'s alpha has no say in what is drawn —
+    # but it is what the file states, and states it still; nine tenths of the
+    # light goes through whatever amount of the surface that alpha leaves.
+    assert props["Opacity"] == pytest.approx([fb.GLTF_BASE_COLOR[3]])
     assert props["Transmission"] == pytest.approx([0.9])
 
     # And a windscreen stating both, which is what a Sketchfab car writes: a
@@ -636,16 +642,17 @@ def test_what_a_material_gives_off_is_read():
     assert props["EmissiveColor"] == pytest.approx([1.0, 0.5, 0.0])
 
 
-def test_a_declared_alpha_mode_survives_a_full_opacity():
-    """An opacity factor is not the only place transparency lives: a badge is a
-    decal whose alpha is in its own texture, and its factor is 1."""
+def test_a_declared_alpha_mode_survives_beside_its_own_alpha():
+    """A cutout tests `baseColorFactor`'s alpha against the cutoff rather than
+    blending by it, but the reader states the factor as it was written and
+    lets the mode and the cutoff stand beside it, not in place of it."""
     document = json.loads(fb.build_gltf()[0])
     document["materials"][0]["alphaMode"] = "MASK"
     document["materials"][0]["alphaCutoff"] = 0.3
     props = _material_props(parse_gltf(json.dumps(document).encode()))
     assert props["AlphaMode"] == ["MASK"]
     assert props["AlphaCutoff"] == pytest.approx([0.3])
-    assert props["Opacity"] == pytest.approx([1.0])
+    assert props["Opacity"] == pytest.approx([fb.GLTF_BASE_COLOR[3]])
 
 
 # ------------------------------------------------------- buffers beside it

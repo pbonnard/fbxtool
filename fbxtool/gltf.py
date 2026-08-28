@@ -427,7 +427,13 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
         through = (extensions.get("KHR_materials_transmission") or {}).get("transmissionFactor")
         transmission = (min(max(float(through), 0.0), 1.0)
                         if isinstance(through, (int, float)) else 0.0)
-        opacity = base[3] if material.get("alphaMode") == "BLEND" else 1.0
+        # The factor itself, not what it does under whichever mode the file
+        # declared.  glTF has OPAQUE and MASK ignore it at render time, but
+        # ignoring it here as well would mean a file that states one and
+        # declares OPAQUE — the two disagreeing, which is the file's business
+        # and not this reader's to referee — reads back as though it never
+        # stated an alpha at all.
+        opacity = float(base[3])
 
         # What the surface gives off on its own, and how the file asked to be
         # blended.  Neither is edited anywhere; both are lost if not read.

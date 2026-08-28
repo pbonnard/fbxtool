@@ -546,7 +546,13 @@ const FbxGltfIn = (function () {
       const through = (extensions.KHR_materials_transmission || {}).transmissionFactor;
       const transmission = typeof through === 'number'
         ? Math.min(Math.max(through, 0), 1) : 0;
-      const opacity = material.alphaMode === 'BLEND' && base[3] !== undefined ? base[3] : 1;
+      /* The factor itself, not what it does under whichever mode the file
+       * declared. glTF has OPAQUE and MASK ignore it at render time, but
+       * ignoring it here as well would mean a file that states one and
+       * declares OPAQUE — the two disagreeing, which is the file's business
+       * and not this reader's to referee — reads back as though it never
+       * stated an alpha at all. */
+      const opacity = typeof base[3] === 'number' ? base[3] : 1;
 
       // What the surface gives off on its own, and how the file asked to be
       // blended. Neither is edited here; both are lost if they are not read.
