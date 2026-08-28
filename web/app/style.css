@@ -137,7 +137,7 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: 240px;
+  width: 300px;
   padding: 10px 12px;
   background: rgba(20, 23, 29, 0.97);
   border: 1px solid var(--line);
@@ -145,8 +145,26 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   z-index: 5;
 }
+/* `display: flex` above wins over the browser's own `[hidden] { display: none }`
+   rule, since both are author-reachable declarations on the element and this
+   one is more specific about it — so hidden has to be said again, here, or
+   the menu stays on screen with the attribute doing nothing at all. */
+.export-menu[hidden] { display: none; }
 .export-menu .check { justify-content: flex-start; }
 .export-menu-hint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.export-menu-warnings-title { color: var(--warn); font-weight: 600; }
+.export-menu-warnings {
+  margin: 0;
+  padding: 0 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--warn);
+  max-height: 180px;
+  overflow-y: auto;
+}
 .export-menu-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .check {

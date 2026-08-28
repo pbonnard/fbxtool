@@ -19,9 +19,10 @@
  * menu offers the same choice, defaulting to whatever the view currently
  * shows, in both spellings. That the menu's own answer can differ from the
  * view — the whole point of asking separately — without moving the view
- * itself. And that a file stating no shader at all never sees the switch, or
- * the menu's question, since a switch with nothing to switch to is worse than
- * no switch.
+ * itself. And that a file stating no shader at all never sees the switch,
+ * since a switch with nothing to switch to is worse than no switch — though
+ * the menu itself still opens for such a file, for the warnings it always
+ * carries regardless of what a material states.
  */
 'use strict';
 
@@ -241,16 +242,23 @@ async function main() {
   check('and the palette states no game reading at all',
     plain.ac === null, JSON.stringify(plain.ac));
 
-  console.log('and export goes straight through, with nothing to ask about it');
+  console.log('and the export menu offers no game-material row for it, only the warnings');
   const beforePlain = written.length;
   await page.selectOption('#export-format', 'glb');
   await page.click('#export-gltf');
+  const offeredPlain = await page.evaluate(() => ({
+    menuHidden: document.getElementById('export-menu').hidden,
+    rowHidden: document.getElementById('export-shaders-row').hidden,
+  }));
+  check('the menu still opens, for the warnings it always carries',
+    offeredPlain.menuHidden === false, JSON.stringify(offeredPlain));
+  check('but offers no game-material row — there is nothing here to choose between',
+    offeredPlain.rowHidden === true, JSON.stringify(offeredPlain));
+  await page.click('#export-confirm');
   const untilPlain = Date.now() + 120000;
   while (written.length === beforePlain && Date.now() < untilPlain) await page.waitForTimeout(150);
-  check('a file was written without a click on the menu',
+  check('a file was written once the warnings were confirmed',
     written.length > beforePlain, `${written.length} file(s)`);
-  const menuHidden = await page.evaluate(() => document.getElementById('export-menu').hidden);
-  check('the menu never opened', menuHidden === true, String(menuHidden));
 
   check('no page errors', errors.length === 0, errors.join(' | ') || 'clean');
   await browser.close();

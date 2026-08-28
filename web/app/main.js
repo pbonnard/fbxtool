@@ -51,6 +51,7 @@
     exportMenu: $('export-menu'),
     exportShadersRow: $('export-shaders-row'),
     exportShadersToggle: $('export-shaders-toggle'),
+    exportMenuWarnings: $('export-menu-warnings'),
     exportCancel: $('export-cancel'),
     exportConfirm: $('export-confirm'),
     tabs: document.querySelectorAll('.tab'),
@@ -4167,35 +4168,82 @@
   }
 
   /**
+   * What the format picked in the export menu cannot carry, for the scene
+   * about to be written.
+   *
+   * Some of this is true of every export this tool writes, whatever the
+   * format: the car's own light sources and its animation clips are read for
+   * the viewport alone, and no writer here has ever put either into a file.
+   * The rest genuinely depends on the format, or on what the scene actually
+   * has to lose — a car with no detail map loses nothing by the detail map
+   * having nowhere to keep its own tiling.
+   */
+  function exportWarnings(format) {
+    const warnings = [
+      "the car's own light sources — read for the viewport, never written out",
+      'animation clips — the clip slider is a preview; no writer here puts one in a file',
+    ];
+    if (format === 'fbx') {
+      warnings.push('opacity and transmission share FBX\'s one field for how much of a '
+        + 'surface is there — a windscreen at a quarter alpha and full transmission comes '
+        + 'out as the product of the two, not as either on its own');
+    } else {
+      warnings.push('a game\'s own shader parameters beyond glTF\'s material fields — its '
+        + 'stated reflectance, a clear coat, per-map tiling — are kept in `extras`, which a '
+        + "viewer that only knows plain glTF ignores");
+    }
+    if ((currentPalette || []).some((entry) => entry.textures && entry.textures.detail)) {
+      warnings.push('a detail map\'s own tiling — neither format has a second set of '
+        + 'coordinates to tile it by, so it is baked into the base picture at whichever size '
+        + 'fits and cannot be retiled on its own afterwards');
+    }
+    if (currentGeometry) {
+      warnings.push('the rest of the scene — only the geometry picked from the list above is '
+        + 'written, not the whole file');
+    }
+    return warnings;
+  }
+
+  /**
    * Ask, at the moment of export, which reading of a game's material to
    * write — rather than silently taking whatever the viewport happens to be
-   * shaded with.
+   * shaded with — and say plainly what the chosen format cannot carry either
+   * way, so exporting is a decision rather than a surprise read out of a
+   * README later.
    *
-   * The row offering the choice only appears where there is one to make: a
-   * file with nothing the game's own shading applies to gets no row, and
-   * clicking Export goes straight through. Where there is a choice, it
-   * defaults to whatever the viewport currently shows — the least surprising
-   * guess — and can be changed for this export alone without touching the
-   * viewport at all.
+   * The game-material row only appears where there is a choice to make: a
+   * file with nothing the game's own shading applies to gets no row. Where it
+   * does, it defaults to whatever the viewport currently shows — the least
+   * surprising guess — and can be changed for this export alone without
+   * touching the viewport at all. The warnings below it stand regardless, and
+   * update if the format is changed with the menu still open.
    */
   function bindExportMenu() {
+    const renderWarnings = () => {
+      const format = (dom.exportFormat && dom.exportFormat.value) || 'glb';
+      dom.exportMenuWarnings.replaceChildren(...exportWarnings(format).map((text) => {
+        const item = document.createElement('li');
+        item.textContent = text;
+        return item;
+      }));
+    };
     const openMenu = () => {
       if (!currentMesh) return;
       const has = !dom.shadersLabel.hidden;
-      // Nothing the game's own shading applies to is nothing to ask about —
-      // straight through, the way Export always worked before there was a
-      // question to put first.
-      if (!has) { exportGltf({ acShaders: false }); return; }
-      dom.exportShadersRow.hidden = false;
-      dom.exportShadersToggle.checked = dom.shadersToggle.checked;
+      dom.exportShadersRow.hidden = !has;
+      if (has) dom.exportShadersToggle.checked = dom.shadersToggle.checked;
+      renderWarnings();
       dom.exportMenu.hidden = false;
     };
     const closeMenu = () => { dom.exportMenu.hidden = true; };
 
     dom.exportGltf.addEventListener('click', openMenu);
+    dom.exportFormat.addEventListener('change', () => {
+      if (!dom.exportMenu.hidden) renderWarnings();
+    });
     dom.exportCancel.addEventListener('click', closeMenu);
     dom.exportConfirm.addEventListener('click', () => {
-      const acShaders = dom.exportShadersToggle.checked;
+      const acShaders = !dom.exportShadersRow.hidden && dom.exportShadersToggle.checked;
       closeMenu();
       exportGltf({ acShaders });
     });
