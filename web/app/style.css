@@ -132,7 +132,13 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
 .export-menu {
   position: absolute;
   top: 100%;
-  left: 0;
+  /* Opening toward the left rather than the right: Export sits near the far
+   * end of a toolbar that is itself clipped by `.stage`'s own overflow, and a
+   * 300px box anchored to the button's left edge ran past that clip on an
+   * ordinary window — the row fit, the popover did not, and "Export anyway"
+   * rendered outside where anything could be clicked. There is room to the
+   * left of the button; there may be none to the right of it. */
+  right: 0;
   margin-top: 6px;
   display: flex;
   flex-direction: column;
