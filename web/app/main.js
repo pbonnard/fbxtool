@@ -2833,8 +2833,57 @@
     if (selectedPart >= 0) setSelectedPart(selectedPart);
   }
 
-  /** Hand the browser a file to save. */
-  function download(blob, name) {
+  /** What a save dialog calls the format, and the extension it files it under. */
+  const SAVE_TYPES = {
+    fbx: { description: 'FBX model', ext: '.fbx' },
+    glb: { description: 'glTF binary', ext: '.glb' },
+    gltf: { description: 'glTF JSON', ext: '.gltf' },
+    bin: { description: 'glTF buffer', ext: '.bin' },
+    zip: { description: 'Zip archive', ext: '.zip' },
+    json: { description: 'Material assignment', ext: '.json' },
+  };
+
+  /**
+   * Hand the browser a file to save — asking where, when the browser can ask.
+   *
+   * The File System Access API puts up the same Save dialog a desktop
+   * application would and hands back a handle to write into; Chromium has it,
+   * Firefox and Safari do not. Where it is missing, or where the user's own
+   * Cancel in that dialog is the answer, the fall-through is an anchor with a
+   * `download` attribute — the browser's own choice of folder, the one this
+   * always did before there was a dialog to ask instead.
+   *
+   * A `showSaveFilePicker` call only carries the click that led to it for a
+   * few seconds; a big model whose textures take longer than that to encode
+   * would lose it before the byte string is ready to save. That failure and
+   * an unsupported browser look the same from here, and are treated the same
+   * way — quietly, since the file the anchor produces underneath is the same
+   * file either way. Only the user's own Cancel is worth telling the caller
+   * about, since that is the one case where nothing should be saved at all.
+   */
+  async function download(blob, name) {
+    if (window.showSaveFilePicker) {
+      const ext = (name.match(/\.[^.]+$/) || [''])[0].slice(1).toLowerCase();
+      const kind = SAVE_TYPES[ext] || { description: 'File', ext: ext ? `.${ext}` : '' };
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: [{
+            description: kind.description,
+            accept: { [blob.type || 'application/octet-stream']: [kind.ext] },
+          }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return;
+      } catch (error) {
+        if (error && error.name === 'AbortError') throw error;
+        // Any other failure — the gesture the click carried has run out, the
+        // permission was refused, a corner this API has not shipped yet —
+        // falls through to the anchor below rather than losing the export.
+      }
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -4100,7 +4149,7 @@
           settings: { unitScale: centimetres },
         }));
         const bytes = await FbxOut.serialise(built.tree);
-        download(new Blob([bytes], { type: 'application/octet-stream' }), `${stem}.fbx`);
+        await download(new Blob([bytes], { type: 'application/octet-stream' }), `${stem}.fbx`);
         stats = built.stats;
         stats.bytes = bytes.length;
         stats.files = [`${stem}.fbx`];
@@ -4124,19 +4173,19 @@
             { name: `${stem}.bin`, bytes: bin },
           ]);
           if (archive) {
-            download(new Blob([archive], { type: 'application/zip' }), `${stem}.zip`);
+            await download(new Blob([archive], { type: 'application/zip' }), `${stem}.zip`);
             stats.bytes = archive.length;
             stats.files = [`${stem}.zip`];
           } else {
             // Somewhere with no deflate to offer: the two files separately
             // beats an archive nothing can open.
-            download(new Blob([bin], { type: 'application/octet-stream' }), `${stem}.bin`);
-            download(new Blob([text], { type: 'model/gltf+json' }), `${stem}.gltf`);
+            await download(new Blob([bin], { type: 'application/octet-stream' }), `${stem}.bin`);
+            await download(new Blob([text], { type: 'model/gltf+json' }), `${stem}.gltf`);
             stats.bytes = text.length + bin.length;
             stats.files = [`${stem}.gltf`, `${stem}.bin`];
           }
         } else {
-          download(new Blob([built.glb], { type: 'model/gltf-binary' }), `${stem}.glb`);
+          await download(new Blob([built.glb], { type: 'model/gltf-binary' }), `${stem}.glb`);
           stats.files = [`${stem}.glb`];
         }
       }
@@ -4159,9 +4208,15 @@
             : 'materials approximated'}`)
         + describeDropped(stats.dropped), 'ok');
     } catch (error) {
-      console.error(error);
-      setStatus(`Could not write the ${EXPORT_NAMES[format] || 'model'}: `
-        + `${error.message}`, 'error');
+      // The save dialog's own Cancel, not a failure to write anything — there
+      // is nothing wrong to report, only nothing that happened.
+      if (error && error.name === 'AbortError') {
+        setStatus('Export cancelled.');
+      } else {
+        console.error(error);
+        setStatus(`Could not write the ${EXPORT_NAMES[format] || 'model'}: `
+          + `${error.message}`, 'error');
+      }
     } finally {
       dom.exportGltf.disabled = !currentMesh;
     }
@@ -4227,6 +4282,30 @@
         return item;
       }));
     };
+    /**
+     * Where the menu lands, worked out from the button rather than trusted to
+     * CSS: fixed positioning answers to the viewport and not to `.stage`'s
+     * clip or the toolbar's own wrap, so nothing upstream can still cut the
+     * confirm button off — but nothing upstream is telling it where the
+     * button ended up either, and that has to be measured instead.
+     */
+    const positionMenu = () => {
+      const margin = 8;
+      const button = dom.exportGltf.getBoundingClientRect();
+      const width = dom.exportMenu.offsetWidth;
+      let left = button.right - width;
+      left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+      let top = button.bottom + 6;
+      const height = dom.exportMenu.offsetHeight;
+      // Below the button by default; above it instead where below would run
+      // off the bottom of the window, which a tall list of warnings can do on
+      // a short one.
+      if (top + height > window.innerHeight - margin) {
+        top = Math.max(margin, button.top - 6 - height);
+      }
+      dom.exportMenu.style.left = `${left}px`;
+      dom.exportMenu.style.top = `${top}px`;
+    };
     const openMenu = () => {
       if (!currentMesh) return;
       const has = !dom.shadersLabel.hidden;
@@ -4234,6 +4313,7 @@
       if (has) dom.exportShadersToggle.checked = dom.shadersToggle.checked;
       renderWarnings();
       dom.exportMenu.hidden = false;
+      positionMenu();
     };
     const closeMenu = () => { dom.exportMenu.hidden = true; };
 
