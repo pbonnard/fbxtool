@@ -163,11 +163,16 @@ const FbxPalette = (function () {
         ? set.roughness : file.roughness;
       const opacity = set && typeof set.opacity === 'number' ? set.opacity : null;
       entry.opacity = opacity === null ? file.opacity : opacity;
-      /* What the surface lets through, which nothing here edits — the slider
-       * beside it sets how much of the surface is there, which is the other
-       * question. Set by hand it is an answer about transparency and stands on
-       * its own, the same way the blend mode below does. */
-      entry.transmission = opacity === null ? (file.transmission || 0) : 0;
+      /* How much of the surface is there, and how much of the light goes
+       * through the part that is, are different questions with their own
+       * slider each — a stated transmission wins outright once it is set by
+       * hand. Short of that, setting the opacity is itself an answer about
+       * transparency: a badge is a decal whose transmission is nothing and
+       * whose opacity factor is 1, so editing the coverage without saying
+       * otherwise reads as meaning none of the light gets through either. */
+      const transmission = set && typeof set.transmission === 'number' ? set.transmission : null;
+      entry.transmission = transmission !== null ? transmission
+        : (opacity === null ? (file.transmission || 0) : 0);
 
       /* How the file asked to be blended stands until the opacity is actually
        * edited — an opacity factor is not the only place transparency lives,
@@ -217,6 +222,11 @@ const FbxPalette = (function () {
       metallic: typeof set.metallic === 'number' ? set.metallic : (file.metallic || 0),
       roughness: typeof set.roughness === 'number' ? set.roughness : file.roughness,
       opacity: typeof set.opacity === 'number' ? set.opacity : file.opacity,
+      // The same fallback `apply` computes: a stated transmission wins
+      // outright, an edited opacity with none stated means none, and short of
+      // either the file's own value stands.
+      transmission: typeof set.transmission === 'number' ? set.transmission
+        : (typeof set.opacity === 'number' ? 0 : (file.transmission || 0)),
       name: typeof set.name === 'string' && set.name ? set.name : (group.origin || group.name),
       renamed: typeof set.name === 'string' && !!set.name,
       edited: Object.keys(set).length > 0,
@@ -282,7 +292,7 @@ const FbxPalette = (function () {
       if (Array.isArray(value.colour) && value.colour.length >= 3) {
         set.colour = [0, 1, 2].map((i) => Math.max(0, Number(value.colour[i]) || 0));
       }
-      for (const field of ['metallic', 'roughness', 'opacity']) {
+      for (const field of ['metallic', 'roughness', 'opacity', 'transmission']) {
         if (typeof value[field] === 'number' && isFinite(value[field])) {
           set[field] = Math.min(1, Math.max(0, value[field]));
         }
@@ -490,6 +500,7 @@ const FbxPalette = (function () {
         + slider(group, 'metallic', set.metallic, 'Metal')
         + slider(group, 'roughness', set.roughness, 'Rough')
         + slider(group, 'opacity', set.opacity, 'Opacity')
+        + slider(group, 'transmission', set.transmission, 'Transmission')
         + mapsMarkup(group.entry, supplied)
         + '<div class="material-actions">'
         + `<select data-key="${escape(group.origin)}" data-field="preset">`

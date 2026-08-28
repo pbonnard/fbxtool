@@ -220,10 +220,12 @@ async function main() {
     console.log(group.map((f) => path.basename(f)).join(' + '));
 
     const source = await load(group);
-    const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 180000 }),
-      page.click('#export-gltf'),
-    ]);
+    const downloadWait = page.waitForEvent('download', { timeout: 180000 });
+    await page.click('#export-gltf');
+    if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+      await page.click('#export-confirm');
+    }
+    const download = await downloadWait;
     const glbPath = path.join(work, `${stem}.glb`);
     await download.saveAs(glbPath);
     const bytes = new Uint8Array(fs.readFileSync(glbPath));

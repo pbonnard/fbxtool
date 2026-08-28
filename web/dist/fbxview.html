@@ -132,6 +132,29 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
 .viewport-controls select { max-width: 210px; }
 .viewport-controls button { font-size: 12px; padding: 5px 10px; background: rgba(20, 23, 29, 0.92); }
 
+/* Where the Export button asks what to actually write, apart from whatever
+   the viewport is currently shaded for. */
+.export-wrap { position: relative; display: inline-flex; }
+.export-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 240px;
+  padding: 10px 12px;
+  background: rgba(20, 23, 29, 0.97);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 5;
+}
+.export-menu .check { justify-content: flex-start; }
+.export-menu-hint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.export-menu-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 .check {
   display: inline-flex;
   align-items: center;
@@ -739,11 +762,11 @@ ul.record-tree .count { color: var(--muted); }
         type="checkbox"> lights</label>
       <!-- The game's own material model, for a file that states one. Hidden
            for every file that does not, since there is nothing to switch to.
-           It settles the export as well as the view: a car written out while
-           it is on keeps what the game said, and written out while it is off
-           becomes the PBR approximation this tool derives. -->
+           A view only: what a file is exported as is asked again, separately,
+           when the Export button is — a viewport shaded one way is not a
+           reason the file that comes out has to be read that way too. -->
       <label class="check" id="shaders-label" hidden
-        title="Shade and export Assetto Corsa materials by the game's own shaders — off draws and writes the PBR approximation instead"><input
+        title="Shade Assetto Corsa materials by the game's own shaders in this viewport — off draws the PBR approximation instead"><input
         id="shaders-toggle" type="checkbox"> shaders</label>
       <button id="reset-view" type="button">Reset view</button>
       <!-- Which spelling the export is written in. A .glb is one file and is
@@ -756,7 +779,27 @@ ul.record-tree .count { color: var(--muted); }
         <option value="gltf">.gltf + .bin (.zip)</option>
         <option value="fbx">.fbx</option>
       </select>
-      <button id="export-gltf" type="button" disabled>Export</button>
+      <span class="export-wrap">
+        <button id="export-gltf" type="button" disabled>Export</button>
+        <!-- Asked again here rather than taken from the viewport, because a
+             file's own materials and the game's approximation of them are two
+             different statements and either can be what is actually wanted —
+             the view answers "what does this look like", the export answers
+             "what should the file say", and a viewport shaded for a look at
+             the car is not thereby a decision about what gets written. -->
+        <div id="export-menu" class="export-menu" hidden>
+          <label class="check" id="export-shaders-row" hidden>
+            <input id="export-shaders-toggle" type="checkbox">
+            the game's own materials</label>
+          <p class="export-menu-hint">Off writes the same reading the Materials tab edits —
+            closest to the file as it came in. On writes the game's own shading instead,
+            which is not always the same material.</p>
+          <div class="export-menu-actions">
+            <button id="export-cancel" type="button">Cancel</button>
+            <button id="export-confirm" type="button" class="primary">Export</button>
+          </div>
+        </div>
+      </span>
       <button id="restore-all" type="button"
         title="Put every deleted part back and undo every split and merge" hidden disabled>Restore all</button>
     </div>
@@ -6890,6 +6933,7 @@ const FbxAcShaders = (() => {
 
   return {
     describe,
+    alias,
     slotRole,
     SLOT_ROLES,
     RUNTIME_SLOTS,
@@ -11907,11 +11951,16 @@ const FbxPalette = (function () {
         ? set.roughness : file.roughness;
       const opacity = set && typeof set.opacity === 'number' ? set.opacity : null;
       entry.opacity = opacity === null ? file.opacity : opacity;
-      /* What the surface lets through, which nothing here edits — the slider
-       * beside it sets how much of the surface is there, which is the other
-       * question. Set by hand it is an answer about transparency and stands on
-       * its own, the same way the blend mode below does. */
-      entry.transmission = opacity === null ? (file.transmission || 0) : 0;
+      /* How much of the surface is there, and how much of the light goes
+       * through the part that is, are different questions with their own
+       * slider each — a stated transmission wins outright once it is set by
+       * hand. Short of that, setting the opacity is itself an answer about
+       * transparency: a badge is a decal whose transmission is nothing and
+       * whose opacity factor is 1, so editing the coverage without saying
+       * otherwise reads as meaning none of the light gets through either. */
+      const transmission = set && typeof set.transmission === 'number' ? set.transmission : null;
+      entry.transmission = transmission !== null ? transmission
+        : (opacity === null ? (file.transmission || 0) : 0);
 
       /* How the file asked to be blended stands until the opacity is actually
        * edited — an opacity factor is not the only place transparency lives,
@@ -11961,6 +12010,11 @@ const FbxPalette = (function () {
       metallic: typeof set.metallic === 'number' ? set.metallic : (file.metallic || 0),
       roughness: typeof set.roughness === 'number' ? set.roughness : file.roughness,
       opacity: typeof set.opacity === 'number' ? set.opacity : file.opacity,
+      // The same fallback `apply` computes: a stated transmission wins
+      // outright, an edited opacity with none stated means none, and short of
+      // either the file's own value stands.
+      transmission: typeof set.transmission === 'number' ? set.transmission
+        : (typeof set.opacity === 'number' ? 0 : (file.transmission || 0)),
       name: typeof set.name === 'string' && set.name ? set.name : (group.origin || group.name),
       renamed: typeof set.name === 'string' && !!set.name,
       edited: Object.keys(set).length > 0,
@@ -12026,7 +12080,7 @@ const FbxPalette = (function () {
       if (Array.isArray(value.colour) && value.colour.length >= 3) {
         set.colour = [0, 1, 2].map((i) => Math.max(0, Number(value.colour[i]) || 0));
       }
-      for (const field of ['metallic', 'roughness', 'opacity']) {
+      for (const field of ['metallic', 'roughness', 'opacity', 'transmission']) {
         if (typeof value[field] === 'number' && isFinite(value[field])) {
           set[field] = Math.min(1, Math.max(0, value[field]));
         }
@@ -12234,6 +12288,7 @@ const FbxPalette = (function () {
         + slider(group, 'metallic', set.metallic, 'Metal')
         + slider(group, 'roughness', set.roughness, 'Rough')
         + slider(group, 'opacity', set.opacity, 'Opacity')
+        + slider(group, 'transmission', set.transmission, 'Transmission')
         + mapsMarkup(group.entry, supplied)
         + '<div class="material-actions">'
         + `<select data-key="${escape(group.origin)}" data-field="preset">`
@@ -17909,6 +17964,11 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     resetView: $('reset-view'),
     exportGltf: $('export-gltf'),
     exportFormat: $('export-format'),
+    exportMenu: $('export-menu'),
+    exportShadersRow: $('export-shaders-row'),
+    exportShadersToggle: $('export-shaders-toggle'),
+    exportCancel: $('export-cancel'),
+    exportConfirm: $('export-confirm'),
     tabs: document.querySelectorAll('.tab'),
     tree: $('tree'),
     stage: $('stage'),
@@ -21904,9 +21964,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
    * buffer, which is two downloads and the browser asking whether you meant
    * it; an `.fbx` is what the rest of this tool reads, written back out.
    */
-  async function exportGltf() {
+  async function exportGltf(options) {
     if (!currentMesh) return;
     const format = (dom.exportFormat && dom.exportFormat.value) || 'glb';
+    /* Asked for explicitly by the export menu, which is where this is
+     * actually decided now — the viewport's own switch answers a different
+     * question and is only where the choice defaults from. */
+    const acShaders = options && typeof options.acShaders === 'boolean'
+      ? options.acShaders : shadersOn();
     try {
       dom.exportGltf.disabled = true;
       setStatus(`Writing ${EXPORT_NAMES[format] || 'the model'}…`);
@@ -21936,10 +22001,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
         textures,
         upAxis: dom.upSelect.value,
         flips: flips.slice(),
-        /* And which reading of a game's material is the one being written,
-         * which is the same switch the viewer is drawing by: what you are
-         * looking at is what comes out. */
-        acShaders: shadersOn(),
+        // Which reading of a game's material is the one being written, asked
+        // for in the export menu rather than taken from the viewport.
+        acShaders,
       };
       let stats;
       if (format === 'fbx') {
@@ -21993,7 +22057,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
       }
       const missingMaps = unwrittenMaps(images, textures);
       stats.format = format;
-      stats.acShaders = shadersOn();
+      stats.acShaders = acShaders;
       stats.dropped = currentGeometry ? null : reportDropped(stats, missingMaps);
       lastExport = stats;
       const instanced = stats.triangles > stats.stored
@@ -22016,6 +22080,51 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     } finally {
       dom.exportGltf.disabled = !currentMesh;
     }
+  }
+
+  /**
+   * Ask, at the moment of export, which reading of a game's material to
+   * write — rather than silently taking whatever the viewport happens to be
+   * shaded with.
+   *
+   * The row offering the choice only appears where there is one to make: a
+   * file with nothing the game's own shading applies to gets no row, and
+   * clicking Export goes straight through. Where there is a choice, it
+   * defaults to whatever the viewport currently shows — the least surprising
+   * guess — and can be changed for this export alone without touching the
+   * viewport at all.
+   */
+  function bindExportMenu() {
+    const openMenu = () => {
+      if (!currentMesh) return;
+      const has = !dom.shadersLabel.hidden;
+      // Nothing the game's own shading applies to is nothing to ask about —
+      // straight through, the way Export always worked before there was a
+      // question to put first.
+      if (!has) { exportGltf({ acShaders: false }); return; }
+      dom.exportShadersRow.hidden = false;
+      dom.exportShadersToggle.checked = dom.shadersToggle.checked;
+      dom.exportMenu.hidden = false;
+    };
+    const closeMenu = () => { dom.exportMenu.hidden = true; };
+
+    dom.exportGltf.addEventListener('click', openMenu);
+    dom.exportCancel.addEventListener('click', closeMenu);
+    dom.exportConfirm.addEventListener('click', () => {
+      const acShaders = dom.exportShadersToggle.checked;
+      closeMenu();
+      exportGltf({ acShaders });
+    });
+    // A click anywhere else is the same answer as Cancel — the menu is a
+    // question, not a mode to leave open over the rest of the toolbar.
+    document.addEventListener('pointerdown', (event) => {
+      if (dom.exportMenu.hidden) return;
+      if (event.target.closest('.export-wrap')) return;
+      closeMenu();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (!dom.exportMenu.hidden && event.key === 'Escape') closeMenu();
+    });
   }
 
   /**
@@ -22259,9 +22368,24 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
    *
    * A file with no shader name is not a game's material and gets nothing here
    * — its `fresnelC` would be a parameter it never wrote.
+   *
+   * Nor is a name that merely looks like one. `ShaderName` is filled in from a
+   * `.kn5`'s own field, but also from a glTF's `extras.shader` on the way back
+   * in — and this project writes that `extras` field on every material it
+   * exports, game or not, so the name survives round-trips of its own. Worse,
+   * some Sketchfab downloads arrive already carrying a cosmetic label there —
+   * a BMW's glass stated `PBR_Blend(d_glass)`, put there by whatever exporter
+   * made the file, months before this tool ever saw it. Read at face value
+   * that is a `ShaderName` with no `ks` in it anywhere, and every one of
+   * `fresnelC`, `ksAmbient`, `ksDiffuse` a scalar reads off it is a default
+   * this material never asked for — a stated `metallicFactor` of 1 came back
+   * exported as 0, the real number thrown away for one nobody wrote. `ks`,
+   * or a house alias of it, is what every shader the game ships actually
+   * starts with; nothing else is asked to mean one.
    */
   function acSurface(props) {
     if (typeof props.ShaderName !== 'string' || !props.ShaderName) return null;
+    if (!FbxAcShaders.alias(props.ShaderName).startsWith('ks')) return null;
     const scalar = FbxAcShaders.statedScalar(props);
     return {
       weight: FbxAcShaders.lightWeight(scalar),
@@ -24050,7 +24174,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     dom.textureToggle.addEventListener('change',
       () => viewer.setShowTextures(dom.textureToggle.checked));
     dom.resetView.addEventListener('click', () => viewer.resetView());
-    dom.exportGltf.addEventListener('click', exportGltf);
+    bindExportMenu();
 
     bindMaterials();
 

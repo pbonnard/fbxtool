@@ -48,6 +48,11 @@
     resetView: $('reset-view'),
     exportGltf: $('export-gltf'),
     exportFormat: $('export-format'),
+    exportMenu: $('export-menu'),
+    exportShadersRow: $('export-shaders-row'),
+    exportShadersToggle: $('export-shaders-toggle'),
+    exportCancel: $('export-cancel'),
+    exportConfirm: $('export-confirm'),
     tabs: document.querySelectorAll('.tab'),
     tree: $('tree'),
     stage: $('stage'),
@@ -4043,9 +4048,14 @@
    * buffer, which is two downloads and the browser asking whether you meant
    * it; an `.fbx` is what the rest of this tool reads, written back out.
    */
-  async function exportGltf() {
+  async function exportGltf(options) {
     if (!currentMesh) return;
     const format = (dom.exportFormat && dom.exportFormat.value) || 'glb';
+    /* Asked for explicitly by the export menu, which is where this is
+     * actually decided now — the viewport's own switch answers a different
+     * question and is only where the choice defaults from. */
+    const acShaders = options && typeof options.acShaders === 'boolean'
+      ? options.acShaders : shadersOn();
     try {
       dom.exportGltf.disabled = true;
       setStatus(`Writing ${EXPORT_NAMES[format] || 'the model'}…`);
@@ -4075,10 +4085,9 @@
         textures,
         upAxis: dom.upSelect.value,
         flips: flips.slice(),
-        /* And which reading of a game's material is the one being written,
-         * which is the same switch the viewer is drawing by: what you are
-         * looking at is what comes out. */
-        acShaders: shadersOn(),
+        // Which reading of a game's material is the one being written, asked
+        // for in the export menu rather than taken from the viewport.
+        acShaders,
       };
       let stats;
       if (format === 'fbx') {
@@ -4132,7 +4141,7 @@
       }
       const missingMaps = unwrittenMaps(images, textures);
       stats.format = format;
-      stats.acShaders = shadersOn();
+      stats.acShaders = acShaders;
       stats.dropped = currentGeometry ? null : reportDropped(stats, missingMaps);
       lastExport = stats;
       const instanced = stats.triangles > stats.stored
@@ -4155,6 +4164,51 @@
     } finally {
       dom.exportGltf.disabled = !currentMesh;
     }
+  }
+
+  /**
+   * Ask, at the moment of export, which reading of a game's material to
+   * write — rather than silently taking whatever the viewport happens to be
+   * shaded with.
+   *
+   * The row offering the choice only appears where there is one to make: a
+   * file with nothing the game's own shading applies to gets no row, and
+   * clicking Export goes straight through. Where there is a choice, it
+   * defaults to whatever the viewport currently shows — the least surprising
+   * guess — and can be changed for this export alone without touching the
+   * viewport at all.
+   */
+  function bindExportMenu() {
+    const openMenu = () => {
+      if (!currentMesh) return;
+      const has = !dom.shadersLabel.hidden;
+      // Nothing the game's own shading applies to is nothing to ask about —
+      // straight through, the way Export always worked before there was a
+      // question to put first.
+      if (!has) { exportGltf({ acShaders: false }); return; }
+      dom.exportShadersRow.hidden = false;
+      dom.exportShadersToggle.checked = dom.shadersToggle.checked;
+      dom.exportMenu.hidden = false;
+    };
+    const closeMenu = () => { dom.exportMenu.hidden = true; };
+
+    dom.exportGltf.addEventListener('click', openMenu);
+    dom.exportCancel.addEventListener('click', closeMenu);
+    dom.exportConfirm.addEventListener('click', () => {
+      const acShaders = dom.exportShadersToggle.checked;
+      closeMenu();
+      exportGltf({ acShaders });
+    });
+    // A click anywhere else is the same answer as Cancel — the menu is a
+    // question, not a mode to leave open over the rest of the toolbar.
+    document.addEventListener('pointerdown', (event) => {
+      if (dom.exportMenu.hidden) return;
+      if (event.target.closest('.export-wrap')) return;
+      closeMenu();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (!dom.exportMenu.hidden && event.key === 'Escape') closeMenu();
+    });
   }
 
   /**
@@ -4398,9 +4452,24 @@
    *
    * A file with no shader name is not a game's material and gets nothing here
    * — its `fresnelC` would be a parameter it never wrote.
+   *
+   * Nor is a name that merely looks like one. `ShaderName` is filled in from a
+   * `.kn5`'s own field, but also from a glTF's `extras.shader` on the way back
+   * in — and this project writes that `extras` field on every material it
+   * exports, game or not, so the name survives round-trips of its own. Worse,
+   * some Sketchfab downloads arrive already carrying a cosmetic label there —
+   * a BMW's glass stated `PBR_Blend(d_glass)`, put there by whatever exporter
+   * made the file, months before this tool ever saw it. Read at face value
+   * that is a `ShaderName` with no `ks` in it anywhere, and every one of
+   * `fresnelC`, `ksAmbient`, `ksDiffuse` a scalar reads off it is a default
+   * this material never asked for — a stated `metallicFactor` of 1 came back
+   * exported as 0, the real number thrown away for one nobody wrote. `ks`,
+   * or a house alias of it, is what every shader the game ships actually
+   * starts with; nothing else is asked to mean one.
    */
   function acSurface(props) {
     if (typeof props.ShaderName !== 'string' || !props.ShaderName) return null;
+    if (!FbxAcShaders.alias(props.ShaderName).startsWith('ks')) return null;
     const scalar = FbxAcShaders.statedScalar(props);
     return {
       weight: FbxAcShaders.lightWeight(scalar),
@@ -6189,7 +6258,7 @@
     dom.textureToggle.addEventListener('change',
       () => viewer.setShowTextures(dom.textureToggle.checked));
     dom.resetView.addEventListener('click', () => viewer.resetView());
-    dom.exportGltf.addEventListener('click', exportGltf);
+    bindExportMenu();
 
     bindMaterials();
 

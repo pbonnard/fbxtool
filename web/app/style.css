@@ -126,6 +126,29 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
 .viewport-controls select { max-width: 210px; }
 .viewport-controls button { font-size: 12px; padding: 5px 10px; background: rgba(20, 23, 29, 0.92); }
 
+/* Where the Export button asks what to actually write, apart from whatever
+   the viewport is currently shaded for. */
+.export-wrap { position: relative; display: inline-flex; }
+.export-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 240px;
+  padding: 10px 12px;
+  background: rgba(20, 23, 29, 0.97);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 5;
+}
+.export-menu .check { justify-content: flex-start; }
+.export-menu-hint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.export-menu-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 .check {
   display: inline-flex;
   align-items: center;

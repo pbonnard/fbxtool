@@ -92,11 +92,11 @@
         type="checkbox"> lights</label>
       <!-- The game's own material model, for a file that states one. Hidden
            for every file that does not, since there is nothing to switch to.
-           It settles the export as well as the view: a car written out while
-           it is on keeps what the game said, and written out while it is off
-           becomes the PBR approximation this tool derives. -->
+           A view only: what a file is exported as is asked again, separately,
+           when the Export button is — a viewport shaded one way is not a
+           reason the file that comes out has to be read that way too. -->
       <label class="check" id="shaders-label" hidden
-        title="Shade and export Assetto Corsa materials by the game's own shaders — off draws and writes the PBR approximation instead"><input
+        title="Shade Assetto Corsa materials by the game's own shaders in this viewport — off draws the PBR approximation instead"><input
         id="shaders-toggle" type="checkbox"> shaders</label>
       <button id="reset-view" type="button">Reset view</button>
       <!-- Which spelling the export is written in. A .glb is one file and is
@@ -109,7 +109,27 @@
         <option value="gltf">.gltf + .bin (.zip)</option>
         <option value="fbx">.fbx</option>
       </select>
-      <button id="export-gltf" type="button" disabled>Export</button>
+      <span class="export-wrap">
+        <button id="export-gltf" type="button" disabled>Export</button>
+        <!-- Asked again here rather than taken from the viewport, because a
+             file's own materials and the game's approximation of them are two
+             different statements and either can be what is actually wanted —
+             the view answers "what does this look like", the export answers
+             "what should the file say", and a viewport shaded for a look at
+             the car is not thereby a decision about what gets written. -->
+        <div id="export-menu" class="export-menu" hidden>
+          <label class="check" id="export-shaders-row" hidden>
+            <input id="export-shaders-toggle" type="checkbox">
+            the game's own materials</label>
+          <p class="export-menu-hint">Off writes the same reading the Materials tab edits —
+            closest to the file as it came in. On writes the game's own shading instead,
+            which is not always the same material.</p>
+          <div class="export-menu-actions">
+            <button id="export-cancel" type="button">Cancel</button>
+            <button id="export-confirm" type="button" class="primary">Export</button>
+          </div>
+        </div>
+      </span>
       <button id="restore-all" type="button"
         title="Put every deleted part back and undo every split and merge" hidden disabled>Restore all</button>
     </div>

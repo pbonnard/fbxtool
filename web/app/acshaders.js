@@ -306,6 +306,7 @@ const FbxAcShaders = (() => {
 
   return {
     describe,
+    alias,
     slotRole,
     SLOT_ROLES,
     RUNTIME_SLOTS,

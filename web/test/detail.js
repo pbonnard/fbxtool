@@ -174,6 +174,9 @@ async function main() {
       written.length = 0;
       await page.selectOption('#export-format', format);
       await page.click('#export-gltf');
+      if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+        await page.click('#export-confirm');
+      }
       const until = Date.now() + 120000;
       while (!written.length && Date.now() < until) await page.waitForTimeout(150);
       if (!written.length) {

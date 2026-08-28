@@ -15,10 +15,13 @@
  * conductor anywhere. Off, it is what this tool derives, which is what it drew
  * before the switch existed.
  *
- * Three things are checked. That the switch moves the pixels. That it settles
- * the file as well as the view, in both spellings — what you are looking at is
- * what comes out. And that a file stating no shader at all never sees it, since
- * a switch with nothing to switch to is worse than no switch.
+ * Four things are checked. That the switch moves the pixels. That the export
+ * menu offers the same choice, defaulting to whatever the view currently
+ * shows, in both spellings. That the menu's own answer can differ from the
+ * view — the whole point of asking separately — without moving the view
+ * itself. And that a file stating no shader at all never sees the switch, or
+ * the menu's question, since a switch with nothing to switch to is worse than
+ * no switch.
  */
 'use strict';
 
@@ -148,13 +151,26 @@ async function main() {
   await load(page, carFile);
   await setSwitch(page, true);
 
-  console.log('the file follows the view, in both spellings');
+  const read = (file) => {
+    const buffer = fs.readFileSync(file);
+    const length = buffer.readUInt32LE(12);
+    return JSON.parse(buffer.slice(20, 20 + length).toString('utf8')).materials[0];
+  };
+
+  console.log('the export menu offers the same choice, defaulting to the view');
   for (const [format, extension] of [['glb', 'glb'], ['fbx', 'fbx']]) {
     await page.selectOption('#export-format', format);
     for (const want of [true, false]) {
       const before = written.length;
       await setSwitch(page, want);
       await page.click('#export-gltf');
+      const offered = await page.evaluate(() => ({
+        hidden: document.getElementById('export-menu').hidden,
+        checked: document.getElementById('export-shaders-toggle').checked,
+      }));
+      check(`the menu is offered with the switch ${want ? 'on' : 'off'}, matching the view`,
+        offered.hidden === false && offered.checked === want, JSON.stringify(offered));
+      await page.click('#export-confirm');
       const until = Date.now() + 120000;
       while (written.length === before && Date.now() < until) await page.waitForTimeout(150);
       check(`a .${extension} was written with the switch ${want ? 'on' : 'off'}`,
@@ -162,15 +178,36 @@ async function main() {
     }
   }
 
-  /* The glTF pair, taken apart. With the switch on there is no conductor and
-   * the base colour is the whole of the light the surface takes; with it off
-   * the metalness the reader inferred is there and the colour is split by it. */
+  console.log('and the menu\'s own answer can differ from the view');
+  await setSwitch(page, true);
+  await page.selectOption('#export-format', 'glb');
+  const beforeOverride = written.length;
+  await page.click('#export-gltf');
+  await page.evaluate(() => {
+    const box = document.getElementById('export-shaders-toggle');
+    if (box.checked) box.click();
+  });
+  await page.click('#export-confirm');
+  {
+    const until = Date.now() + 120000;
+    while (written.length === beforeOverride && Date.now() < until) await page.waitForTimeout(150);
+  }
+  check('a file was written despite the override', written.length > beforeOverride,
+    `${written.length} file(s)`);
+  const overridden = read(written[written.length - 1]);
+  check('unticking it in the menu writes the derived reading despite the view being on',
+    overridden.pbrMetallicRoughness.metallicFactor > 0.5,
+    String(overridden.pbrMetallicRoughness.metallicFactor));
+  const viewStillOn = await page.evaluate(() =>
+    document.getElementById('shaders-toggle').checked);
+  check('and the view itself is unmoved by the export menu\'s own choice',
+    viewStillOn === true, String(viewStillOn));
+
+  /* The glTF pair from the main loop, taken apart. With the switch on there is
+   * no conductor and the base colour is the whole of the light the surface
+   * takes; with it off the metalness the reader inferred is there and the
+   * colour is split by it. */
   const glbs = written.filter((f) => f.endsWith('.glb'));
-  const read = (file) => {
-    const buffer = fs.readFileSync(file);
-    const length = buffer.readUInt32LE(12);
-    return JSON.parse(buffer.slice(20, 20 + length).toString('utf8')).materials[0];
-  };
   const kept = read(glbs[0]);
   const derived = read(glbs[1]);
   check('the game\'s own reading writes no conductor',
@@ -200,10 +237,20 @@ async function main() {
     ac: (window.fbxtool.palette[0] || {}).ac || null,
   }));
   check('the switch is hidden', plain.hidden === true, JSON.stringify(plain));
-  check('and unticked with it, so the exporter reads what the toolbar shows',
-    plain.checked === false, String(plain.checked));
+  check('and unticked with it', plain.checked === false, String(plain.checked));
   check('and the palette states no game reading at all',
     plain.ac === null, JSON.stringify(plain.ac));
+
+  console.log('and export goes straight through, with nothing to ask about it');
+  const beforePlain = written.length;
+  await page.selectOption('#export-format', 'glb');
+  await page.click('#export-gltf');
+  const untilPlain = Date.now() + 120000;
+  while (written.length === beforePlain && Date.now() < untilPlain) await page.waitForTimeout(150);
+  check('a file was written without a click on the menu',
+    written.length > beforePlain, `${written.length} file(s)`);
+  const menuHidden = await page.evaluate(() => document.getElementById('export-menu').hidden);
+  check('the menu never opened', menuHidden === true, String(menuHidden));
 
   check('no page errors', errors.length === 0, errors.join(' | ') || 'clean');
   await browser.close();

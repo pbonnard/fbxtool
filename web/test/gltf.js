@@ -290,10 +290,12 @@ async function main() {
       })),
     }));
 
-    const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 180000 }),
-      page.click('#export-gltf'),
-    ]);
+    const downloadWait = page.waitForEvent('download', { timeout: 180000 });
+    await page.click('#export-gltf');
+    if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+      await page.click('#export-confirm');
+    }
+    const download = await downloadWait;
     /* Kept where the caller asked, if it asked. What comes out of here is
      * worth reading with something other than the page that wrote it, and the
      * repository has a PNG reader on the Python side that owes this one
@@ -523,10 +525,12 @@ async function main() {
       return { triangles: window.fbxtool.viewer.triangleCount, renamed: used.length > 0 };
     });
     if (left && left.triangles) {
-      const [edited] = await Promise.all([
-        page.waitForEvent('download', { timeout: 180000 }),
-        page.click('#export-gltf'),
-      ]);
+      const editedWait = page.waitForEvent('download', { timeout: 180000 });
+      await page.click('#export-gltf');
+      if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+        await page.click('#export-confirm');
+      }
+      const edited = await editedWait;
       const editedPath = path.join(path.dirname(await edited.path()), 'edited.glb');
       await edited.saveAs(editedPath);
       const editedBytes = new Uint8Array(fs.readFileSync(editedPath));

@@ -131,10 +131,12 @@ async function main() {
   await page.reload();
   await page.waitForFunction(() => document.body.dataset.ready === 'true', { timeout: 20000 });
   await load(page, [heightModel, heightImage]);
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 180000 }),
-    page.click('#export-gltf'),
-  ]);
+  const downloadWait = page.waitForEvent('download', { timeout: 180000 });
+  await page.click('#export-gltf');
+  if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+    await page.click('#export-confirm');
+  }
+  const download = await downloadWait;
   const saved = path.join(path.dirname(await download.path()), 'bump.glb');
   await download.saveAs(saved);
   const { json, bin } = readGlb(new Uint8Array(fs.readFileSync(saved)));

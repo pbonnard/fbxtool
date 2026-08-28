@@ -108,6 +108,9 @@ async function main() {
   // ---- and out again, where the two have to part company once more.
   await page.selectOption('#export-format', 'glb');
   await page.click('#export-gltf');
+  if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+    await page.click('#export-confirm');
+  }
   const until = Date.now() + 120000;
   while (!written.length && Date.now() < until) await page.waitForTimeout(150);
   if (!written.length) {
@@ -133,6 +136,9 @@ async function main() {
   written.length = 0;
   await page.selectOption('#export-format', 'fbx');
   await page.click('#export-gltf');
+  if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+    await page.click('#export-confirm');
+  }
   const untilFbx = Date.now() + 120000;
   while (!written.length && Date.now() < untilFbx) await page.waitForTimeout(150);
   if (!written.length) {

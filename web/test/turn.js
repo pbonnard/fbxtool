@@ -189,10 +189,12 @@ async function main() {
    * would have been untouched. */
   console.log('\nout through the export');
   const exportRoot = async (name) => {
-    const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 180000 }),
-      page.click('#export-gltf'),
-    ]);
+    const downloadWait = page.waitForEvent('download', { timeout: 180000 });
+    await page.click('#export-gltf');
+    if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+      await page.click('#export-confirm');
+    }
+    const download = await downloadWait;
     const saved = path.join(path.dirname(await download.path()), name);
     await download.saveAs(saved);
     const json = readGlbJson(new Uint8Array(fs.readFileSync(saved)));
