@@ -124,7 +124,14 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
 /* A list of parts is as wide as its longest name, which an exporter may have
    written as a sentence. Kept to a width the row can hold. */
 .viewport-controls select { max-width: 210px; }
-.viewport-controls button { font-size: 12px; padding: 5px 10px; background: rgba(20, 23, 29, 0.92); }
+.viewport-controls button { font-size: 12px; padding: 5px 10px; }
+/* The dark background alone, and not on `.primary`: both selectors tie at
+   one class plus one element, so whichever comes later in the file wins
+   outright — and this one used to, leaving the export menu's "Export
+   anyway" button `button.primary`'s own dark text over this dark
+   background instead of its light one. Sized and padded the same as
+   every other toolbar button either way, so the two still match. */
+.viewport-controls button:not(.primary) { background: rgba(20, 23, 29, 0.92); }
 
 /* Where the Export button asks what to actually write, apart from whatever
    the viewport is currently shaded for.
