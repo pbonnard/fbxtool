@@ -301,7 +301,28 @@ def _placement(node: dict) -> tuple[list[float], list[float], list[float]]:
     if "matrix" in node:
         m = [float(v) for v in node["matrix"]]
         translation = [m[12], m[13], m[14]]
-        scale = [math.sqrt(sum(m[c * 4 + k] ** 2 for k in range(3))) for c in range(3)]
+        columns = [[m[c * 4 + k] for k in range(3)] for c in range(3)]
+        scale = [math.sqrt(sum(v * v for v in column)) or 1.0 for column in columns]
+        # A negative determinant is a mirror — a RenderDoc rip's usual way of
+        # reconciling the source game's handedness with glTF's — and no three
+        # Euler angles can stand for one: they only ever compose to a proper
+        # rotation, so read off this basis unmodified they come back some
+        # *other*, wrong rotation, one that does not reproduce the matrix at
+        # all rather than merely dropping the mirror. Kept as a negative scale
+        # on the first axis instead, with that column negated before the
+        # angles are read, so `_euler_from_matrix` is handed a proper rotation
+        # and gets back the turn the matrix actually makes. The same fix as
+        # `dae.py`'s `_decompose`, which a mirrored COLLADA node needed first.
+        basis = [[v / scale[i] for v in column] for i, column in enumerate(columns)]
+        determinant = (
+            basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
+            - basis[1][0] * (basis[0][1] * basis[2][2] - basis[0][2] * basis[2][1])
+            + basis[2][0] * (basis[0][1] * basis[1][2] - basis[0][2] * basis[1][1])
+        )
+        if determinant < 0:
+            scale[0] = -scale[0]
+            m = list(m)
+            m[0], m[1], m[2] = -m[0], -m[1], -m[2]
         return translation, list(_euler_from_matrix(m)), scale
 
     translation = [float(v) for v in node.get("translation", (0.0, 0.0, 0.0))]

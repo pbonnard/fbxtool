@@ -247,6 +247,41 @@ def test_a_matrix_is_taken_apart_the_same_way(glb):
     assert props["Lcl Scaling"] == pytest.approx([1.0, 1.0, 1.0])
 
 
+def test_a_mirrored_matrix_keeps_its_scale_negative():
+    """A negative determinant is a mirror — a RenderDoc rip's usual way of
+    reconciling the source game's handedness with glTF's — and no three Euler
+    angles can stand for one: they only ever compose to a proper rotation, so
+    read off this basis unmodified they come back some *other* rotation, one
+    that does not reproduce the matrix at all. `dae.py`'s `_decompose` needed
+    the same fix first, for a mirrored COLLADA node.
+
+    Built as a mirror across X *and* a turn about Y in the one matrix, rather
+    than a mirror alone, because the two kept apart is the whole of what the
+    fix has to get right — a mirror alone cannot tell a negated scale from a
+    negated, and wrongly rotated, basis.
+    """
+    angle = math.radians(90.0)
+    cos, sin = math.cos(angle), math.sin(angle)
+    mirror = [[-1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    turn = [[cos, 0, sin], [0, 1, 0], [-sin, 0, cos]]
+    combined = [[sum(turn[row][k] * mirror[k][col] for k in range(3)) for col in range(3)]
+                for row in range(3)]
+    matrix = []
+    for c in range(3):
+        matrix += [combined[row][c] for row in range(3)] + [0.0]
+    matrix += [0.0, 0.0, 0.0, 1.0]
+
+    document = json.loads(fb.build_gltf()[0])
+    rig = next(n for n in document["nodes"] if n.get("name") == "rig")
+    rig["matrix"] = matrix
+    doc = parse_gltf(json.dumps(document).encode())
+    model = next(m for m in objects_of(doc, "Model") if m.props[1].value.startswith("rig"))
+    props = {p.props[0].value: [q.value for q in p.props[4:]]
+             for p in child(model, "Properties70").children}
+    assert props["Lcl Scaling"] == pytest.approx([-1.0, 1.0, 1.0])
+    assert props["Lcl Rotation"] == pytest.approx([0.0, 90.0, 0.0], abs=1e-4)
+
+
 @pytest.mark.parametrize("axis,angle", [
     ((1, 0, 0), 30.0), ((0, 1, 0), -45.0), ((0, 0, 1), 120.0),
 ])
