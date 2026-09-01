@@ -455,13 +455,62 @@ def test_what_a_material_lets_through_is_kept_beside_its_opacity():
 
 def test_a_factor_a_file_leaves_out_is_the_one_the_spec_names():
     """A material with no factors at all is a white, fully metallic, fully
-    rough surface — not a grey one."""
+    rough surface — not a grey one. That default holds because this material
+    is OPAQUE, the mode the spec's default was chosen for; the glass
+    correction below is scoped to BLEND and leaves this one alone."""
     document = json.loads(fb.build_gltf()[0])
     document["materials"][0] = {"name": "bare"}
-    props = _material_props(parse_gltf(json.dumps(document).encode()))
+    doc = parse_gltf(json.dumps(document).encode())
+    props = _material_props(doc)
     assert props["Metallic"] == pytest.approx([1.0])
     assert props["SpecularColor"] == pytest.approx([1.0, 1.0, 1.0])
     assert props["DiffuseColor"] == pytest.approx([0.0, 0.0, 0.0])
+    assert not any("no metalness" in w for w in doc.warnings)
+
+
+def test_a_blended_material_with_no_metalness_of_its_own_reads_as_glass():
+    """The Audi e-tron GT's rear glass states BLEND, an alpha of 0.39, and no
+    `metallicFactor` at all — the spec's default reads it as a mirror rather
+    than the pane it is, and boosted further by this reader's own
+    reflectance-boosted opacity it draws opaque. Left to the default it would
+    say nothing about which the file meant; read as a dielectric instead, and
+    said so in a warning."""
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0] = {
+        "name": "RearRightDoorPartGlass1Mtl",
+        "alphaMode": "BLEND",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.6, 1.0, 0.83, 0.39],
+            "roughnessFactor": 0.0,
+        },
+    }
+    doc = parse_gltf(json.dumps(document).encode())
+    props = _material_props(doc)
+    assert props["Metallic"] == pytest.approx([0.0])
+    assert any("RearRightDoorPartGlass1Mtl" in w and "no metalness" in w for w in doc.warnings)
+
+
+def test_an_unnamed_blended_material_is_warned_about_by_its_index():
+    """A material with no name of its own has nothing else to call it by."""
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0] = {
+        "alphaMode": "BLEND",
+        "pbrMetallicRoughness": {"baseColorFactor": [0.6, 1.0, 0.83, 0.39]},
+    }
+    doc = parse_gltf(json.dumps(document).encode())
+    assert any("material 0" in w and "no metalness" in w for w in doc.warnings)
+
+
+def test_a_blended_material_that_states_its_own_metalness_is_believed():
+    """A factor or a texture is the file actually saying so, and is read as
+    stated rather than second-guessed toward glass."""
+    document = json.loads(fb.build_gltf()[0])
+    document["materials"][0]["alphaMode"] = "BLEND"
+    document["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] = 1.0
+    doc = parse_gltf(json.dumps(document).encode())
+    props = _material_props(doc)
+    assert props["Metallic"] == pytest.approx([1.0])
+    assert not any("no metalness" in w for w in doc.warnings)
 
 
 def test_an_embedded_image_travels_as_raw_content(glb):

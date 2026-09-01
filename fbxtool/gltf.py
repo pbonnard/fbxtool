@@ -405,6 +405,20 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
             base.append(1.0)
         metallic = float(pbr.get("metallicFactor", 1.0))
         roughness = float(pbr.get("roughnessFactor", 1.0))
+        # That default is the spec's own, but it is chosen for a surface that
+        # never said — and a blended one that states no metalness of its own
+        # either is far more often glass left at the default than a metal
+        # meant to be seen through.  A file that means the metal states one,
+        # or a texture; one that states neither is read toward the
+        # dielectric it more likely is, and it's worth a warning since the
+        # file itself doesn't record which one was meant.
+        if "metallicFactor" not in pbr and "metallicRoughnessTexture" not in pbr \
+                and material.get("alphaMode") == "BLEND":
+            metallic = 0.0
+            doc.warn(f"material {material.get('name') or index} is blended and states no "
+                     "metalness of its own — read as a dielectric rather than the spec's "
+                     "default metal, since a blended surface asking for neither a factor "
+                     "nor a texture is far more often glass")
         # A dielectric reflects 4% at normal incidence, which is an index of
         # refraction of 1.5.  KHR_materials_ior states another, and the same
         # formula turns it back into a reflectance.

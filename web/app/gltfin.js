@@ -504,6 +504,23 @@ const FbxGltfIn = (function () {
       const base = pbr.baseColorFactor || [1, 1, 1, 1];
       let metallic = pbr.metallicFactor === undefined ? 1 : pbr.metallicFactor;
       let roughness = pbr.roughnessFactor === undefined ? 1 : pbr.roughnessFactor;
+      /* That default is the spec's own, but it is chosen for a surface that
+       * never said — and a blended one that states no metalness of its own
+       * either is far more often glass left at the default than a metal
+       * meant to be seen through. Read as stated, glass like that comes
+       * back a mirror behind this reader's own reflectance-boosted opacity,
+       * where the metal a factor actually asks for would already look
+       * right. A file that means the metal states one, or a texture; one
+       * that states neither is read toward the dielectric it more likely
+       * is, and it's worth a warning since the file itself doesn't record
+       * which one was meant. */
+      if (pbr.metallicFactor === undefined && pbr.metallicRoughnessTexture === undefined
+        && material.alphaMode === 'BLEND') {
+        metallic = 0;
+        warnings.push(`material ${material.name || index} is blended and states no metalness `
+          + 'of its own — read as a dielectric rather than the spec\'s default metal, since a '
+          + 'blended surface asking for neither a factor nor a texture is far more often glass');
+      }
       // A dielectric reflects 4% at normal incidence, which is an index of
       // refraction of 1.5. KHR_materials_ior states another, and the same
       // formula turns it back into a reflectance.
