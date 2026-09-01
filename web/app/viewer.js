@@ -1104,7 +1104,18 @@ ${SHADOW_LOOKUP}
     float a = max(roughness * roughness, 1e-3);
 
     // Specular takes its energy from the surface, so diffuse gives some up.
-    vec3 diffuseColour = albedo * (1.0 - max(max(f0.r, f0.g), f0.b));
+    /* And a surface that covers less of its footprint has less of itself to
+     * take that share out of — what opacity leaves uncovered neither
+     * absorbs light nor scatters its own colour back, it is simply not
+     * there. Left at the full diffuse share regardless, a windscreen
+     * stating a quarter alpha comes back a quarter-strength wash of
+     * near-white paint laid over whatever sits behind it — which, on top of
+     * this reader's own reflectance-boosted coverage, reads as a coat of
+     * frost rather than a sheet of glass. An opaque surface states an
+     * opacity of one and loses nothing here; the reflection below is left
+     * alone, since what little of a windscreen there is still reflects the
+     * room at full strength. */
+    vec3 diffuseColour = albedo * (1.0 - max(max(f0.r, f0.g), f0.b)) * opacity;
 
     // One sun.
     vec3 l = SUN_DIR;
