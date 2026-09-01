@@ -2425,6 +2425,32 @@ def test_transparency_that_lives_in_a_texture_rather_than_in_a_factor(built, tmp
     assert "all checks passed" in result.stdout
 
 
+def test_a_metallic_roughness_map_that_decoded_to_nothing_is_dropped(built):
+    """glTF's own default for an absent metalness is chosen for a surface
+    that never said, but a *bound* map is read straight — roughness out of
+    green, metalness out of blue — and a texel of zero states both as
+    literally as a texel that varies does. The 2005 Chrysler Crossfire
+    SRT6's own body wears a 2048-square metallic-roughness map that is
+    ``rgba(0, 0, 0, 0)`` corner to corner, a bake that never wrote rather
+    than a colour anyone painted, and trusted as stated it turns a paint the
+    file's own factors call 90% metal and 80% rough into a mirror-smooth
+    dielectric — black wherever the room around it is, whatever the
+    metalness says.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "finish-blank.js")],
+                  env=_node_env(), timeout=120)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
 @needs_node
 def test_the_page_reads_a_real_car_to_its_last_byte():
     """Set ``FBXTOOL_KN5`` to a car out of the game; none is checked in."""

@@ -141,6 +141,8 @@
   let missingTextures = [];
   /** Named, supplied, and still not an image this can draw. */
   let unreadableTextures = [];
+  /** Named, supplied, decoded — and carrying nothing, so dropped. */
+  let blankTextures = [];
   /** The palette on screen, its materials grouped, and the user's edits. */
   let currentPalette = [];
   let materialGroups = [];
@@ -707,6 +709,7 @@
     const textures = await resolveTextures(currentPalette);
     missingTextures = textures.missing;
     unreadableTextures = textures.unreadable;
+    blankTextures = textures.blank;
     await viewer.setTextures(textures.images);
     await viewer.setFinishTextures(textures.finish);
     await viewer.setBumpTextures(textures.bump);
@@ -802,6 +805,7 @@
     objectIndex = emptyIndex();
     missingTextures = [];
     unreadableTextures = [];
+    blankTextures = [];
 
     dom.panel.innerHTML = placeholders.report;
     dom.tree.innerHTML = placeholders.records;
@@ -2472,6 +2476,10 @@
     if ((textures.unreadable || []).length) {
       text += ` · supplied but unreadable: ${textures.unreadable.join(', ')}`
         + ' — save as PNG or JPEG';
+    }
+    if ((textures.blank || []).length) {
+      text += ` · blank, so dropped: ${textures.blank.join(', ')}`
+        + ' — the flat factor beside it is drawn instead';
     }
     return text;
   }
@@ -5058,15 +5066,23 @@
       }
       material[field] = layerOf.get(key);
     }
-    if (!requests.length) return { images: [], missing: [], unreadable: [], requested: 0 };
+    if (!requests.length) {
+      return { images: [], names: [], missing: [], unreadable: [], requested: 0 };
+    }
 
+    const named = (request) => baseName(request.path) || request.name;
     const decoded = await Promise.all(requests.map((r) => decodeTexture(r, suppliedImages)));
 
     // Compact the layers so only successfully decoded images take a slot.
     const remap = new Map();
     const images = [];
+    const names = [];
     decoded.forEach((image, index) => {
-      if (image) { remap.set(index, images.length); images.push(image); }
+      if (image) {
+        remap.set(index, images.length);
+        images.push(image);
+        names.push(named(requests[index]));
+      }
     });
     for (const material of palette) {
       material[field] = remap.has(material[field]) ? remap.get(material[field]) : -1;
@@ -5077,11 +5093,11 @@
     // what they have already dropped in is the tool being wrong about its own
     // state rather than about theirs.
     const failed = requests.filter((_, index) => !decoded[index]);
-    const named = (request) => baseName(request.path) || request.name;
     const absent = (request) =>
       !request.embedded && !suppliedFor(suppliedImages, named(request));
     return {
       images,
+      names,
       missing: failed.filter(absent).map(named),
       unreadable: failed.filter((r) => !absent(r)).map(named),
       requested: requests.length,
@@ -5241,6 +5257,46 @@
   }
 
   /**
+   * Whether a metallic-roughness picture carries nothing at all, rather than
+   * a texel this reader should trust.
+   *
+   * A grain neutralises itself at its own average, so a flat one costs
+   * nothing to keep — but this map is read straight, roughness out of green
+   * and metalness out of blue, and a flat texel of zero states both as
+   * literally as a texel that varies does. The 2005 Chrysler Crossfire
+   * SRT6's own body wears a 2048-square metallic-roughness map that is
+   * `rgba(0, 0, 0, 0)` corner to corner — every channel, alpha included,
+   * which is not a colour anyone painted but a bake that never wrote — and
+   * trusted as stated it turns a paint the file's own factor says is 96%
+   * metal and fully rough into a mirror-smooth dielectric, ready to throw
+   * back whatever the room around it is however dark. Dropped instead, the
+   * material falls back to the flat factors it states beside the map, the
+   * same as a material that bound no map at all.
+   *
+   * Held to alpha alone rather than to colour: a texture properly baked
+   * black — metalness and roughness both meant as zero — still says so with
+   * an opaque alpha, since nothing else would composite correctly. Zero
+   * alpha across the whole of it is what a failed write leaves behind, not
+   * what an author sets out to draw.
+   */
+  function imageIsBlank(image, edge = 32) {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = edge;
+      canvas.height = edge;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(image, 0, 0, edge, edge);
+      const pixels = context.getImageData(0, 0, edge, edge).data;
+      for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] !== 0) return false;
+      }
+      return true;
+    } catch (error) {
+      return false;                // unreadable pixels: take it as it comes
+    }
+  }
+
+  /**
    * The colour of a skin's paint chip, from the file it came in.
    *
    * Drawn at its own size and read back straight: a chip is sixty-four pixels
@@ -5322,10 +5378,17 @@
     // to be turned into one, and the strength is what says how deep it reads.
     const kinds = relief.images.map((image) => looksLikeNormalMap(image));
     const scales = grain.images.map((image) => detailScale(image));
+    // A metallic-roughness map that decoded to nothing wearable, unlike a
+    // grain's flat colour, is not something a factor beside it can neutralise
+    // — dropped here so the shader falls back to those factors outright.
+    const finishBlank = finish.images.map((image) => imageIsBlank(image));
     for (const material of palette) {
       const layer = material.bumpLayer;
       material.bumpIsNormalMap = layer >= 0 ? kinds[layer] : false;
       material.bumpStrength = material.bumpIsNormalMap ? 1 : BUMP_RELIEF;
+      if (material.finishLayer >= 0 && finishBlank[material.finishLayer]) {
+        material.finishLayer = -1;
+      }
       const read = material.detailLayer >= 0 ? scales[material.detailLayer] : null;
       /* A picture that turned out to be no grain is dropped rather than
        * multiplied in. The tiling goes with it, since that is what the export
@@ -5367,6 +5430,9 @@
       unreadable: [...new Set([...base.unreadable, ...finish.unreadable,
         ...relief.unreadable, ...grain.unreadable, ...glow.unreadable,
         ...fine.unreadable, ...finish2.unreadable])],
+      // Named, decoded, and dropped for carrying nothing — a metal-rough map
+      // corner-to-corner at rgba(0,0,0,0), say.
+      blank: [...new Set(finish.names.filter((_, index) => finishBlank[index]))],
       finish: finish.images,
       bump: relief.images,
       detail: grain.images,
@@ -5935,6 +6001,7 @@
       const textures = await resolveTextures(built.palette);
       missingTextures = textures.missing;
       unreadableTextures = textures.unreadable;
+      blankTextures = textures.blank;
       installPalette(built.palette, built.mesh);
       await viewer.setTextures(textures.images);
       await viewer.setFinishTextures(textures.finish);
@@ -6150,6 +6217,7 @@
       const textures = await resolveTextures(palette);
       missingTextures = textures.missing;
       unreadableTextures = textures.unreadable;
+      blankTextures = textures.blank;
       // The assembled palette, not the geometry's own: an assignment can add
       // materials to it, and the mesh was put together against that one.
       installPalette(built.palette, mesh);
@@ -6446,6 +6514,7 @@
       get viewer() { return viewer; },
       get missingTextures() { return missingTextures; },
       get unreadableTextures() { return unreadableTextures; },
+      get blankTextures() { return blankTextures; },
       get loadCount() { return loadCount; },
       get palette() { return currentPalette; },
       get parts() { return sceneParts.length; },
