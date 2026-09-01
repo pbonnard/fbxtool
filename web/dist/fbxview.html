@@ -16029,7 +16029,17 @@ ${SHADOW_LOOKUP}
      * stays as clear as it was. */
     float mirrored = clamp(dot(reflectance * under + coatReflectance,
                                vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    float coverage = clamp(opacity + (1.0 - opacity) * max(mirrored, lensFilter), 0.0, 1.0);
+    /* Squared rather than taken as it stands. Schlick's fifth power is
+     * already most of the way up by the moderate three-quarter angle a car is
+     * usually seen from — a side window's own reflectance reads past 0.3
+     * there, which read straight into coverage doubles a stated quarter
+     * alpha into something looking half-silvered rather than a shade darker.
+     * Squaring leaves the two ends where they were, nought and a mirror, and
+     * pulls down everything between them far more than it pulls down what
+     * was already close to a mirror — so a windscreen still goes opaque
+     * turning away from you, and a window looked at square-on does not. */
+    float coverage = clamp(opacity + (1.0 - opacity) * max(mirrored * mirrored, lensFilter),
+      0.0, 1.0);
 
     /* What this surface gives off on its own, which nothing about the room
      * changes: a lit dial is as lit in shadow as in the sun, and that is the
