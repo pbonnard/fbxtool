@@ -1104,18 +1104,29 @@ ${SHADOW_LOOKUP}
     float a = max(roughness * roughness, 1e-3);
 
     // Specular takes its energy from the surface, so diffuse gives some up.
-    /* And a surface that covers less of its footprint has less of itself to
-     * take that share out of — what opacity leaves uncovered neither
-     * absorbs light nor scatters its own colour back, it is simply not
-     * there. Left at the full diffuse share regardless, a windscreen
-     * stating a quarter alpha comes back a quarter-strength wash of
-     * near-white paint laid over whatever sits behind it — which, on top of
-     * this reader's own reflectance-boosted coverage, reads as a coat of
-     * frost rather than a sheet of glass. An opaque surface states an
-     * opacity of one and loses nothing here; the reflection below is left
-     * alone, since what little of a windscreen there is still reflects the
-     * room at full strength. */
-    vec3 diffuseColour = albedo * (1.0 - max(max(f0.r, f0.g), f0.b)) * opacity;
+    /* And crushed toward how little of its own colour a material states,
+     * where that colour is not a colour at all. A lens you can see a colour
+     * in is a lens you cannot see through, and how saturated it is says
+     * that: a tail lamp's saturated red is a filter and stays itself
+     * however little of the surface states it covers, the same red a
+     * BMW's rear glass states at a quarter alpha and is read at full
+     * strength here rather than crushed toward pink. A clear or a
+     * near-white surface has nothing of the kind to lose — its own colour
+     * was never the point — and is let crush toward its stated coverage
+     * instead, the way real glass does rather than a stained one: left at
+     * full strength regardless, a windscreen's near-white base comes back a
+     * wash of pale paint laid over whatever sits behind it, which, on top
+     * of this reader's own reflectance-boosted coverage, reads as a coat of
+     * frost rather than a sheet of glass. Squared rather than read as it
+     * stands, so only a colour worth calling one keeps its full strength —
+     * a windscreen's faint cast is not one. An opaque surface states an
+     * opacity of one and loses nothing here either way; the reflection
+     * below is left alone throughout, since what little of a windscreen
+     * there is still reflects the room at full strength. */
+    float value = max(max(albedo.r, albedo.g), albedo.b);
+    float saturation = (value - min(min(albedo.r, albedo.g), albedo.b)) / max(value, 1e-4);
+    vec3 diffuseColour = albedo * (1.0 - max(max(f0.r, f0.g), f0.b))
+      * mix(opacity, 1.0, saturation * saturation);
 
     // One sun.
     vec3 l = SUN_DIR;
