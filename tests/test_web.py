@@ -3775,6 +3775,42 @@ def test_what_a_sheet_of_glass_says_survives_being_written_again(built, tmp_path
 
 @needs_clang
 @needs_node
+def test_a_lamps_lens_keeps_its_colour(built, tmp_path):
+    """The same two statements with a colour in them are a tail lamp.
+
+    A Sketchfab export writes one as a saturated red under a quarter alpha and
+    full transmission — the Carrera GT's ``C1_Vidiro_Rojo`` — and multiplied
+    into how much of what stands behind it the surface hides, those two come to
+    nought: the lens is drawn by what it reflects and its red never arrives, so
+    the car has clear rear lamps.  A colour everything comes through is a
+    filter, and a filter covers what is behind it.
+
+    The colourless sheet goes in beside it, because a rule reading the alpha
+    and the transmission together for every surface would frost a windscreen
+    over — only a colour of the surface's own makes it a filter.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    import fbxbuild as fb
+
+    lens = tmp_path / "lens.glb"
+    lens.write_bytes(fb.build_glb(lens=True))
+    sheet = tmp_path / "glass.glb"
+    sheet.write_bytes(fb.build_glb(glass=True))
+    result = _run(["node", str(WEB / "test" / "lens.js"), str(lens), str(sheet)],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}" + chr(10) + f"{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_page_renders_in_a_browser(built):
     """Load the page in Chromium, feed it files, and confirm pixels were drawn."""
     try:

@@ -1490,23 +1490,34 @@ def build_gltf(image: bytes | None = None,
     return json.dumps(document).encode("utf-8"), buffer
 
 
-def build_glb(image: bytes | None = None, *, glass: bool = False) -> bytes:
+def build_glb(image: bytes | None = None, *, glass: bool = False,
+              lens: bool = False) -> bytes:
     """The same scene as a .glb: JSON and buffer in one container.
 
     ``glass`` makes the material a windscreen the way a Sketchfab car
     writes one: a quarter alpha under a blend mode, and full transmission
     in the extension beside it.  The two say different things and a reader
     folding them together loses both.
+
+    ``lens`` is the same statement with a colour in it, which is how the same
+    export writes a tail lamp — the Carrera GT's ``C1_Vidiro_Rojo`` is this
+    material.  A colour everything comes through is a filter, and a filter
+    covers what stands behind it: folded to nothing it is drawn as nothing
+    and the red never arrives.  No picture, so the red is the material's own.
     """
     image = checker_png() if image is None else image
     buffer, views = _gltf_buffer(image)
     document = gltf_document(image, buffer_uri=None,
                              buffer_length=len(buffer), views=views)
-    if glass:
+    if glass or lens:
         material = document["materials"][0]
         material["alphaMode"] = "BLEND"
-        material["pbrMetallicRoughness"]["baseColorFactor"] = [0.1, 0.1, 0.1, 0.25]
+        material["pbrMetallicRoughness"]["baseColorFactor"] = (
+            [0.576, 0.0, 0.0, 0.25] if lens else [0.1, 0.1, 0.1, 0.25])
         material["pbrMetallicRoughness"]["metallicFactor"] = 0.0
+        if lens:
+            material["pbrMetallicRoughness"]["roughnessFactor"] = 0.0
+            material["pbrMetallicRoughness"].pop("baseColorTexture", None)
         material.setdefault("extensions", {})["KHR_materials_transmission"] = {
             "transmissionFactor": 1.0,
         }
