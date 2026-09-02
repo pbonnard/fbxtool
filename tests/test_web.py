@@ -2413,6 +2413,38 @@ def test_a_picture_the_file_clamped_is_not_drawn_over_and_over(built):
 
 @needs_clang
 @needs_node
+def test_a_picture_reaches_the_gpu_at_its_own_resolution(built):
+    """Every picture on a model is a layer of one array so the mesh stays a
+    single draw call, and the layers of an array all have to be one size. That
+    size used to be a 1024 square whatever the pictures were.
+
+    Which is wrong at both ends. A 2006 Impreza WRC carries its body on a 4096
+    sheet: squared down to 1024 it reached the GPU with a sixteenth of its
+    texels, and its number plate, its sponsor names and the small print along
+    its sills were all a smear. And a 2048 by 512 strip was stretched into a
+    square costing four times what the picture holds.
+
+    A model is a poor witness for it — a blurred atlas still draws a car, and
+    nothing fails or warns — so the size is asked for directly, and the array
+    read back through a framebuffer, where a width can be measured rather than
+    judged.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "texsize.js")],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_transparency_that_lives_in_a_texture_rather_than_in_a_factor(built, tmp_path):
     """A racing game's cars state no opacity factor at all: a windscreen keeps
     its 26% in the alpha channel of the picture it wears, a badge keeps its
@@ -3244,9 +3276,17 @@ def test_the_games_own_per_texel_finish(built, tmp_path):
         made[name] = path
 
     # And a shader that states its two scales apart, which nothing else does.
-    # A chequer rather than a flat grey, since tiling a flat colour changes
-    # nothing whatever the multiplier says.
-    chequer = fb.dds_bgra(4, 4, (bytes([40, 40, 40, 255]) + bytes([220, 220, 220, 255])) * 8)
+    #
+    # Every vertex of the cube carries the same coordinate, so what the
+    # multiplier moves is *where* on the picture the surface is read: 0.5
+    # untiled, and 0.5 times 8 — which wraps back to 0.0 — with it. The
+    # picture has to differ between those two places or the multiplier has
+    # nothing to show, which is why it is one dark column in four rather than
+    # a flat grey or the alternating texels that came before: those read the
+    # same at the middle and at the seam, and only told the two apart through
+    # how the picture happened to be resampled on the way to the GPU.
+    dark, bright = bytes([40, 40, 40, 255]), bytes([220, 220, 220, 255])
+    chequer = fb.dds_bgra(4, 4, (dark + bright * 3) * 4)
     tiled = tmp_path / "tiled.kn5"
     tiled.write_bytes(fb.build_kn5(
         6, textures=[("grey.dds", chequer)],

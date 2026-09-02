@@ -127,9 +127,11 @@ async function main() {
   /* `ksPerPixelNM_UVMult` gives the colour and the relief a multiplier each —
    * 32 materials across the cars to hand, at a median of 12.5 and 195 — which
    * is how a tyre sidewall carries lettering at one scale and a grain at
-   * another off two pictures otherwise the same size. Tiled, a four-texel
-   * chequer becomes a fine weave, which is a different picture and so a
-   * different brightness; untiled it is four big squares. */
+   * another off two pictures otherwise the same size. The fixture's cube
+   * carries one coordinate throughout, so the multiplier moves where on the
+   * picture it is read — the middle of it untiled, and back round to the seam
+   * with it — and the picture is dark at one of those and bright at the
+   * other. */
   await load(page, tiledFile);
   await setSwitch(page, true);
   const tiled = await sample(page);

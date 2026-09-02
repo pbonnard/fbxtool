@@ -445,6 +445,7 @@ node web/test/shaders.js <dir> <chrome.kn5> <paint.kn5> <plain.fbx>  # the shade
 node web/test/acmaps.js <dark.kn5> <bright.kn5> <tiled.kn5>  # the per-texel finish
 node web/test/drop.js samples/pyramid.obj samples/pyramid.mtl samples/checker.png
 node web/test/wrap.js                                # a picture clamped rather than repeated
+node web/test/texsize.js                             # what resolution a picture reaches the GPU at
 node web/test/fragments.js                           # a model split into many numbered .obj files
 node web/test/edits.js samples/Shelby.fbx            # deleting, splitting, merging, renaming
 ```

@@ -14802,6 +14802,19 @@ const FbxViewer = (function () {
 
   const PALETTE_ROWS = 13;
 
+  /* The square every picture used to be resampled into, whatever shape or size
+   * it was written at. Kept as the floor a layer is never taken below, so a
+   * car carrying a hundred of them is resident in exactly as much memory as it
+   * always was. See `_layerSize`. */
+  const BASELINE_EDGE = 1024;
+
+  /* And what a whole array of them is allowed to come to, in texels: 48
+   * million, which is 192 MB at four bytes each and around 256 MB once the mip
+   * chain is on top. It is what decides whether a set of pictures is small
+   * enough to be given more than the floor — seven 4096 sheets are not and come
+   * down to 2048, which is still four times the texels they used to reach the
+   * GPU with. */
+  const LAYER_BUDGET = 48 * 1024 * 1024;
 
   /* The line round the part picked with the mouse: how far out it reaches, in
    * pixels of the canvas as it is shown, and what colour it is. Orange, which
@@ -17065,11 +17078,12 @@ ${SHADOW_LOOKUP}
     /**
      * Upload decoded images as a 2D array texture, one layer each.
      *
-     * Array layers must share dimensions, so every image is drawn into a
-     * common square first. That costs some fidelity on non-square textures but
-     * keeps the whole mesh to a single draw call.
+     * Array layers must share dimensions, so every image is resampled into one
+     * shape first — the widest and the tallest in the set, within a budget.
+     * See `_layerSize`. That costs some fidelity on a picture unlike the rest
+     * of them but keeps the whole mesh to a single draw call.
      */
-    async setTextures(images, edge = 1024) {
+    async setTextures(images, edge = null) {
       this.textureLayers = images.length;
       // sRGB storage: image files hold display-encoded colour, and shading has
       // to happen in linear light. The sampler undoes the encoding for free.
@@ -17083,7 +17097,7 @@ ${SHADOW_LOOKUP}
      * and its blue a metalness, both already linear. Decoding it as sRGB would
      * bend both curves, so it is stored as it was written.
      */
-    async setFinishTextures(images, edge = 1024) {
+    async setFinishTextures(images, edge = null) {
       this.finishLayers = images.length;
       return this._uploadArray(this.finishArray, images, this.gl.RGBA8, edge);
     }
@@ -17095,7 +17109,7 @@ ${SHADOW_LOOKUP}
      * picture, and decoding either as sRGB would bend what it says. Stored as
      * written, like the metallic-roughness maps beside them.
      */
-    async setBumpTextures(images, edge = 1024) {
+    async setBumpTextures(images, edge = null) {
       this.bumpLayers = images.length;
       return this._uploadArray(this.bumpArray, images, this.gl.RGBA8, edge);
     }
@@ -17104,7 +17118,7 @@ ${SHADOW_LOOKUP}
      * The grain a surface is tiled over with, which is a picture and not a
      * measurement — so sRGB, as the base colour is.
      */
-    async setDetailTextures(images, edge = 1024) {
+    async setDetailTextures(images, edge = null) {
       this.detailLayers = images.length;
       return this._uploadArray(this.detailArray, images, this.gl.SRGB8_ALPHA8, edge);
     }
@@ -17117,7 +17131,7 @@ ${SHADOW_LOOKUP}
      * glow map is a picture of a lit dial or a lit badge, drawn the way a
      * picture is drawn.
      */
-    async setGlowTextures(images, edge = 1024) {
+    async setGlowTextures(images, edge = null) {
       this.glowLayers = images.length;
       return this._uploadArray(this.glowArray, images, this.gl.SRGB8_ALPHA8, edge);
     }
@@ -17129,7 +17143,7 @@ ${SHADOW_LOOKUP}
      * rather than a picture of it, and decoded through a display curve every
      * one of them comes out wrong.
      */
-    async setNormalDetailTextures(images, edge = 1024) {
+    async setNormalDetailTextures(images, edge = null) {
       this.normalDetailLayers = images.length;
       return this._uploadArray(this.normalDetailArray, images, this.gl.RGBA8, edge);
     }
@@ -17147,18 +17161,63 @@ ${SHADOW_LOOKUP}
      * alpha carries nothing, being flat on 214 and sitting at exactly 1 or
      * exactly 0, which is what the two block formats give an unused channel.
      */
-    async setAcMapsTextures(images, edge = 1024) {
+    async setAcMapsTextures(images, edge = null) {
       this.acMapsLayers = images.length;
       return this._uploadArray(this.acMapsArray, images, this.gl.RGBA8, edge);
     }
 
-    async _uploadArray(target, images, internalFormat, edge = 1024) {
+    /**
+     * How big a layer of one of these arrays is.
+     *
+     * Every picture on a model is a layer of one array so the whole mesh is a
+     * single draw call, and the layers of an array all have to be the same
+     * size — so one size has to answer for a set of pictures that are not.
+     * Asking for a fixed square was wrong at both ends: a body atlas written
+     * at 4096 came back at a quarter of its width and a sixteenth of its
+     * texels, which is a number plate you cannot read and a sponsor's name
+     * that is a smear, and a 2048 by 512 strip was stretched to a square that
+     * cost four times what the picture holds.
+     *
+     * So each axis is taken from the widest and the tallest picture in the
+     * set, and the pair is halved until the whole array fits a budget. The
+     * floor is the 1024 square this used to ask for unconditionally: a car
+     * carrying a hundred pictures still gets exactly what it got before, and
+     * only a set small enough to afford it is given more.
+     */
+    _layerSize(images) {
+      const gl = this.gl;
+      const cap = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+      const upTo = (n) => Math.min(cap, 2 ** Math.ceil(Math.log2(Math.max(1, n))));
+      const widest = (most, image) => Math.max(most, image.width || 0);
+      const tallest = (most, image) => Math.max(most, image.height || 0);
+      let width = upTo(images.reduce(widest, 0));
+      let height = upTo(images.reduce(tallest, 0));
+      const floorWidth = Math.min(BASELINE_EDGE, width);
+      const floorHeight = Math.min(BASELINE_EDGE, height);
+      while (images.length * width * height > LAYER_BUDGET
+        && (width > floorWidth || height > floorHeight)) {
+        // The wider axis gives first, since that is where the waste is; a
+        // square picture gives on both at once rather than turning oblong.
+        if (width > height && width > floorWidth) width /= 2;
+        else if (height > width && height > floorHeight) height /= 2;
+        else {
+          if (width > floorWidth) width /= 2;
+          if (height > floorHeight) height /= 2;
+        }
+      }
+      return [width, height];
+    }
+
+    async _uploadArray(target, images, internalFormat, edge = null) {
       const gl = this.gl;
       if (!images.length) { this.dirty = true; return; }
 
-      const size = Math.min(edge, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      // A caller naming a size means it, and gets a square of it; everything
+      // else is measured off the pictures themselves.
+      const square = edge && Math.min(edge, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      const [width, height] = square ? [square, square] : this._layerSize(images);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, target);
-      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internalFormat, size, size, images.length,
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internalFormat, width, height, images.length,
         0, gl.RGBA, gl.UNSIGNED_BYTE, null);
 
       /* Resized by the decoder rather than drawn through a 2D canvas.
@@ -17181,8 +17240,8 @@ ${SHADOW_LOOKUP}
         // eslint-disable-next-line no-await-in-loop -- one square at a time,
         // rather than every texture of a car resident at once.
         const bitmap = await createImageBitmap(images[layer], {
-          resizeWidth: size,
-          resizeHeight: size,
+          resizeWidth: width,
+          resizeHeight: height,
           resizeQuality: 'high',
           premultiplyAlpha: 'none',
           /* FBX texture space has V running upwards; turn the picture over
@@ -17197,7 +17256,7 @@ ${SHADOW_LOOKUP}
         });
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, target);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1,
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, width, height, 1,
           gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
         bitmap.close();
       }
