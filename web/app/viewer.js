@@ -45,6 +45,7 @@ const FbxViewer = (function () {
 
   const PALETTE_ROWS = 13;
 
+
   /* The line round the part picked with the mouse: how far out it reaches, in
    * pixels of the canvas as it is shown, and what colour it is. Orange, which
    * is the one hue nothing a car is painted competes with — and the same hue
@@ -733,6 +734,19 @@ ${SHADOW_LOOKUP}
     return mat3(tangent * inversesqrt(longest), bitangent * inversesqrt(longest), n);
   }
 
+  /* A coordinate held to the picture, where the file says it does not repeat.
+   *
+   * The array every picture is a layer of has one sampler across all of them
+   * and it has to repeat, so a texture the file clamped is clamped here, on
+   * the coordinate. Half a texel inside the edge rather than exactly on it:
+   * the array still wraps underneath, and a coordinate landing on 1 would
+   * otherwise take half its colour off the far side of the picture.
+   */
+  vec2 heldToEdge(vec2 uv, vec2 held, vec2 size) {
+    vec2 inset = 0.5 / max(size, vec2(1.0));
+    return mix(uv, clamp(uv, inset, 1.0 - inset), held);
+  }
+
   /* Karis' analytic fit for the split-sum environment BRDF. */
   vec3 environmentBrdf(vec3 f0, float roughness, float nov) {
     const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
@@ -768,9 +782,16 @@ ${SHADOW_LOOKUP}
      * identity and reads exactly as it did.
      */
     vec2 uv = vUv;
+    /* And whether that coordinate is allowed off the picture, per axis.
+     *
+     * The maps a material binds are held to it where the file said so; the
+     * grain tiled over the surface is not, since that repeats by definition
+     * and reads a picture of its own. */
+    vec2 held = vec2(0.0);
     if (uPaletteSize > 0) {
       vec4 placed = texelFetch(uPalette, ivec2(slot, 11), 0);
       uv = vUv * placed.xy + placed.zw;
+      held = texelFetch(uPalette, ivec2(slot, 12), 0).gb;
     }
 
     /* What the surface is shaped like between its own vertices.
@@ -806,7 +827,8 @@ ${SHADOW_LOOKUP}
       vec3 tangentNormal = vec3(0.0, 0.0, 1.0);
       bool shaped = false;
       if (bumpLayer >= 0) {
-        vec3 uvw = vec3(uv * tiling.y, float(bumpLayer));
+        vec3 uvw = vec3(heldToEdge(uv * tiling.y, held,
+          vec2(textureSize(uBump, 0).xy)), float(bumpLayer));
         shaped = true;
         if (relief.b > 0.5) {
           tangentNormal = texture(uBump, uvw).xyz * 2.0 - 1.0;
@@ -968,7 +990,8 @@ ${SHADOW_LOOKUP}
         // and viewers treat it — unless the material says the colour is a tint
         // to be multiplied through it, which is how a car's paint is stated.
         // The sampler is sRGB, so this is already linear.
-        vec4 painted = texture(uTextures, vec3(uv * tiling.x, float(layer)));
+        vec4 painted = texture(uTextures, vec3(heldToEdge(uv * tiling.x, held,
+          vec2(textureSize(uTextures, 0).xy)), float(layer)));
         albedo = tinted ? painted.rgb * albedo : painted.rgb;
         /* …and its fourth channel is how much of the surface is there, for a
          * material that said that is where its transparency lives.
@@ -1036,7 +1059,8 @@ ${SHADOW_LOOKUP}
       if (uUseTextures == 1 && finishLayer >= 0) {
         // glTF keeps roughness in green and metalness in blue, each of them
         // multiplying the factor stated beside it.
-        vec3 mr = texture(uFinish, vec3(uv, float(finishLayer))).rgb;
+        vec3 mr = texture(uFinish, vec3(heldToEdge(uv, held,
+          vec2(textureSize(uFinish, 0).xy)), float(finishLayer))).rgb;
         metalness = clamp(conductor * mr.b, 0.0, 1.0);
         roughness = clamp(roughness * mr.g, 0.05, 1.0);
       }
@@ -1186,7 +1210,8 @@ ${SHADOW_LOOKUP}
       vec4 finishRow = texelFetch(uPalette, ivec2(slot, 9), 0);
       int acMapsLayer = int(finishRow.b + 0.5) - 1;
       if (acMapsLayer >= 0) {
-        vec2 maps = texture(uAcMaps, vec3(uv, float(acMapsLayer))).rg;
+        vec2 maps = texture(uAcMaps, vec3(heldToEdge(uv, held,
+          vec2(textureSize(uAcMaps, 0).xy)), float(acMapsLayer))).rg;
         sunSpecular *= maps.r;
         /* The green multiplies the exponent the material states, and this
          * renderer works in a roughness. The two meet through the fourth root
@@ -1341,7 +1366,8 @@ ${SHADOW_LOOKUP}
       glow = max(given.rgb, vec3(0.0));
       int glowLayer = int(given.a + 0.5) - 1;
       if (uUseTextures == 1 && glowLayer >= 0 && glow != vec3(0.0)) {
-        glow *= texture(uGlow, vec3(uv, float(glowLayer))).rgb;
+        glow *= texture(uGlow, vec3(heldToEdge(uv, held,
+          vec2(textureSize(uGlow, 0).xy)), float(glowLayer))).rgb;
       }
     }
 
@@ -2239,6 +2265,17 @@ ${SHADOW_LOOKUP}
         data[(width * 11 + i) * 4 + 1] = uvScale && typeof uvScale[1] === 'number' ? uvScale[1] : 1;
         data[(width * 11 + i) * 4 + 2] = uvOffset && typeof uvOffset[0] === 'number' ? uvOffset[0] : 0;
         data[(width * 11 + i) * 4 + 3] = uvOffset && typeof uvOffset[1] === 'number' ? uvOffset[1] : 0;
+        /* And whether the picture repeats past its own edges on each axis, or
+         * is held to them. 33071 is glTF's CLAMP_TO_EDGE, which is also what
+         * an FBX means by a wrap mode of 1; anything else repeats.
+         *
+         * On row 12 beside how much light the surface passes because row 11 is
+         * full, and because the array these coordinates read from repeats
+         * whatever a material says — every layer of it shares one sampler, and
+         * a grain tiled sixty times across a seat is most of what it carries.
+         * So the mode is answered on the coordinate in the shader instead. */
+        data[(width * 12 + i) * 4 + 1] = material.wrapS === 33071 ? 1 : 0;
+        data[(width * 12 + i) * 4 + 2] = material.wrapT === 33071 ? 1 : 0;
         if (opacity < OPAQUE || mode === 1) {
           this.hasTransparency = true;
           this.transparentMaterials++;

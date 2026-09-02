@@ -4660,6 +4660,15 @@
      * the base colour's is carrying the one that would otherwise be wrong. */
     const placement = [baseColor, ...Object.values(rest)]
       .find((map) => map && map.uvScale) || null;
+    /* And whether the picture repeats past its own edges, taken the same way
+     * round and for the same reason.
+     *
+     * A coordinate that runs outside 0 to 1 means one thing under a repeating
+     * texture and another under a clamped one, and a file states which per
+     * texture. This car's sunstrip carries UVs from -0.36 to 1.36 with the
+     * picture clamped: read as repeating, the word across the top of the
+     * windscreen is drawn three times over and none of them where it belongs. */
+    const bound = baseColor || Object.values(rest).find(Boolean) || null;
     return {
       name: material.displayName,
       uid: material.uid,
@@ -4710,6 +4719,9 @@
       // How that picture is placed on the surface, where the file moves it.
       uvScale: placement ? placement.uvScale.slice() : null,
       uvOffset: placement ? placement.uvOffset.slice() : null,
+      // And whether it repeats past its edges or is held to them.
+      wrapS: bound ? bound.wrapS : 10497,
+      wrapT: bound ? bound.wrapT : 10497,
       /* How many times the grain is tiled across the surface.
        *
        * The game states it beside the map, and it is the whole of what makes a

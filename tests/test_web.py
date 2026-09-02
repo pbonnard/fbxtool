@@ -2381,6 +2381,38 @@ def test_a_texture_reaches_the_gpu_the_right_way_up_and_with_its_colour(built):
 
 @needs_clang
 @needs_node
+def test_a_picture_the_file_clamped_is_not_drawn_over_and_over(built):
+    """A texture states per binding whether it repeats past its own edges, and
+    a coordinate running outside 0 to 1 means two different things depending on
+    which answer it gets.
+
+    Plenty run outside. A 2006 Impreza WRC carries its sunstrip on UVs from
+    -0.36 to 1.36 across a picture the file clamped: drawn as clamped the word
+    sits once across the top of the windscreen with the edge colour either side
+    of it, and drawn as repeating it is three words, none of them where it
+    belongs.
+
+    It has to be answered in the shader rather than on a sampler. Every texture
+    on a model is a layer of one array so the mesh stays a single draw call,
+    and an array has one sampler across all of its layers — which must repeat,
+    since a grain tiled sixty times across a seat is most of what it carries.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "wrap.js")],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_transparency_that_lives_in_a_texture_rather_than_in_a_factor(built, tmp_path):
     """A racing game's cars state no opacity factor at all: a windscreen keeps
     its 26% in the alpha channel of the picture it wears, a badge keeps its
