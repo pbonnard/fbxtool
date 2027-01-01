@@ -114,6 +114,12 @@
         <option value="fbx">.fbx</option>
       </select>
       <button id="export-gltf" type="button" disabled>Export</button>
+      <!-- Five steps back, and as many forward again. Past that is what
+           Restore all is for. -->
+      <span class="history">
+        <button id="undo" type="button" disabled title="Nothing to undo (Ctrl+Z)">Undo</button>
+        <button id="redo" type="button" disabled title="Nothing to redo (Ctrl+Y)">Redo</button>
+      </span>
       <button id="restore-all" type="button"
         title="Put every deleted part back and undo every split and merge" hidden disabled>Restore all</button>
     </div>

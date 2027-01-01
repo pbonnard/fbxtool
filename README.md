@@ -276,13 +276,14 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
 - **Split panels** — the car's bodywork cut into hood, doors, fenders, quarters, bumpers, sills, roof and deck, each named for where it sits. `split panels` in the toolbar finds the bodywork itself; `panels` (`P`) does it to the picked parts.
   - The bodywork is the paint that covers most of what can be seen from outside, plus any other visible material named after paint or a panel. Glass hides nothing.
   - Cut where the surface folds by more than 35°, which is what the edge of a modelled shut line does. Groove walls, folded lips and the inside of a door go with the panel they belong to; a loose piece under half the car's length is kept whole.
+  - A side too long to be one door is looked at again for a shallower gap, down to 12°, and parted only where that leaves doors standing end to end.
   - The front is the end the model was turned to face, else the end its part names give away, else the lower one. Where nothing says, the status line does.
   - **Each panel is exported as a node of its own**, under the node it was cut from. Pieces of an ordinary split still go out as one mesh.
   - **Not cut**: shut lines that are only painted on the texture, and panels that are one sheet on the real car — a roof and its rear quarters usually stay together. Smoothing rounds the folds off, so cut with it turned down.
 - **Rename** a part by typing over its name in the readout. The new name is written on the node an export makes, which is what a car's config, the clips beside it and the game look a part up by; the pieces of a split share one node, so a piece renamed is renamed on screen and says so.
 - **Merge** (`J`) every picked part into one, across meshes the file never had together; `unmerge` puts them back under the names and materials they went in with. A merge is held in world space and placed by no node, so it is written at the root of an export and a clip beside the car no longer moves it.
 - **Smooth ×1 / ×2** — Catmull-Clark over polygons before triangulation, with open borders smoothed as curves, normals and UVs subdivided linearly. Automatic level held to a 384 MiB vertex-buffer budget, and said when held back.
-- `Ctrl+Z` / `Ctrl+Y` undo and redo; **Restore all** puts the scene back.
+- **Undo** and **Redo** (`Ctrl+Z` / `Ctrl+Y`) go five edits back and forward; **Restore all** puts the whole scene back from any distance.
 - **Ground** — a floor at the model's lowest point with a self-shadowing depth-map shadow; toggleable.
 - **Environment** — the model can be looked at in a **Studio**, a **Garage**, in **Daylight**, at **Dusk** or at **Night**: the sky its reflections read, the sun that casts the ground shadow and the backdrop all change together, and the choice is remembered.
 - WebGL context loss and out-of-memory reported rather than failing silently.

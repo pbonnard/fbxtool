@@ -167,6 +167,10 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
 
 /* The turn button sits beside the mirrors and reads as one of them, being the
    same kind of correction — but for the view rather than the model. */
+/* Kept together, so that a narrow window wraps the pair and not half of it. */
+.history { display: inline-flex; gap: 8px; }
+.history button:disabled, #split-panels:disabled { opacity: 0.4; cursor: default; }
+
 #turn-button {
   font-size: 12px;
   color: var(--muted);

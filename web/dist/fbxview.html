@@ -173,6 +173,10 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
 
 /* The turn button sits beside the mirrors and reads as one of them, being the
    same kind of correction — but for the view rather than the model. */
+/* Kept together, so that a narrow window wraps the pair and not half of it. */
+.history { display: inline-flex; gap: 8px; }
+.history button:disabled, #split-panels:disabled { opacity: 0.4; cursor: default; }
+
 #turn-button {
   font-size: 12px;
   color: var(--muted);
@@ -761,6 +765,12 @@ ul.record-tree .count { color: var(--muted); }
         <option value="fbx">.fbx</option>
       </select>
       <button id="export-gltf" type="button" disabled>Export</button>
+      <!-- Five steps back, and as many forward again. Past that is what
+           Restore all is for. -->
+      <span class="history">
+        <button id="undo" type="button" disabled title="Nothing to undo (Ctrl+Z)">Undo</button>
+        <button id="redo" type="button" disabled title="Nothing to redo (Ctrl+Y)">Redo</button>
+      </span>
       <button id="restore-all" type="button"
         title="Put every deleted part back and undo every split and merge" hidden disabled>Restore all</button>
     </div>
@@ -14146,6 +14156,11 @@ const FbxPanels = (function () {
   //: coarse bumper turns twenty-odd degrees between triangles; the fold into a
   //: shut line turns sixty and more.
   const CREASE = 35;
+  //: Where a side is too long to be one door, the folds to try next. The gap
+  //: between two doors is often a good deal shallower than the one round them.
+  const SHALLOWER = [CREASE, 25, 18, 12];
+  //: The longest a door gets, as a share of the car.
+  const DOOR = 0.34;
   //: A loose piece longer than this share of the car is several panels. One
   //: shorter was made as a panel, and is kept whole, creases and all.
   const COMPACT = 0.5;
@@ -14383,6 +14398,7 @@ const FbxPanels = (function () {
     const head = [];                                 // edge -> its last use
     const next = new Int32Array(corners).fill(-1);   // use -> the one before
     const size = [];
+    const edgeAt = new Int32Array(corners).fill(-1); // corner -> the edge it starts
     for (let corner = 0; corner < corners; corner++) {
       const other = corner % 3 === 2 ? corner - 2 : corner + 1;
       const a = ids[corner];
@@ -14393,9 +14409,13 @@ const FbxPanels = (function () {
       if (edge === undefined) {
         known.set(key, edge = head.length);
         head.push(-1);
-        size.push(Math.hypot(...[0, 1, 2].map((k) => (
-          piece.positions[corner * 3 + k] - piece.positions[other * 3 + k]))));
+        const p = piece.positions;
+        const x = p[corner * 3] - p[other * 3];
+        const y = p[corner * 3 + 1] - p[other * 3 + 1];
+        const z = p[corner * 3 + 2] - p[other * 3 + 2];
+        size.push(Math.sqrt(x * x + y * y + z * z));
       }
+      edgeAt[corner] = edge;
       next[corner] = head[edge];
       head[edge] = corner;
     }
@@ -14404,7 +14424,7 @@ const FbxPanels = (function () {
       for (let use = head[edge]; use >= 0; use = next[use]) faces.push((use / 3) | 0);
       return faces;
     };
-    return { count: head.length, size, meeting };
+    return { count: head.length, size, meeting, edgeAt };
   }
 
   /** The way each triangle really faces, and its area. */
@@ -14433,9 +14453,11 @@ const FbxPanels = (function () {
   }
 
   /** Put triangles that share a set together, measured as they are gathered. */
-  function gatherUnits(piece, label, areas, normals, seen) {
+  function gatherUnits(piece, label, areas, normals, seen, only = null) {
     const units = new Map();
-    for (let face = 0; face < piece.triangleCount; face++) {
+    const count = only ? only.length : piece.triangleCount;
+    for (let i = 0; i < count; i++) {
+      const face = only ? only[i] : i;
       const key = label(face);
       let unit = units.get(key);
       if (!unit) {
@@ -14493,12 +14515,13 @@ const FbxPanels = (function () {
 
   /** The squared distance from a point to a triangle. */
   function distance(p, positions, at) {
-    const sub = (i, q) => [0, 1, 2].map((k) => positions[at + i * 3 + k] - q[k]);
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    const origin = [positions[at], positions[at + 1], positions[at + 2]];
-    const ab = sub(1, origin);
-    const ac = sub(2, origin);
-    const ap = [0, 1, 2].map((k) => p[k] - origin[k]);
+    const ox = positions[at];
+    const oy = positions[at + 1];
+    const oz = positions[at + 2];
+    const ab = [positions[at + 3] - ox, positions[at + 4] - oy, positions[at + 5] - oz];
+    const ac = [positions[at + 6] - ox, positions[at + 7] - oy, positions[at + 8] - oz];
+    const ap = [p[0] - ox, p[1] - oy, p[2] - oz];
     const d00 = dot(ab, ab);
     const d01 = dot(ab, ac);
     const d11 = dot(ac, ac);
@@ -14506,8 +14529,10 @@ const FbxPanels = (function () {
     const d21 = dot(ap, ac);
     const det = d00 * d11 - d01 * d01;
     const to = (s, t) => {
-      const gap = [0, 1, 2].map((k) => ap[k] - ab[k] * s - ac[k] * t);
-      return dot(gap, gap);
+      const x = ap[0] - ab[0] * s - ac[0] * t;
+      const y = ap[1] - ab[1] * s - ac[1] * t;
+      const z = ap[2] - ab[2] * s - ac[2] * t;
+      return x * x + y * y + z * z;
     };
     if (det > 0) {
       const s = (d11 * d20 - d01 * d21) / det;
@@ -14518,6 +14543,76 @@ const FbxPanels = (function () {
     const onBc = clamp((d11 - d01 + d20 - d21) / ((d00 - 2 * d01 + d11) || 1));
     return Math.min(to(clamp(d20 / (d00 || 1)), 0), to(0, clamp(d21 / (d11 || 1))),
       to(onBc, 1 - onBc));
+  }
+
+  /**
+   * Which of several lists of triangles comes nearest to a point.
+   *
+   * Filed by where they are, in cubes `cell` across, and looked for outwards
+   * from the point. A detailed car has thousands of bolts and badges to place
+   * and a million triangles to place them by, and trying each against all of
+   * them is a page that never comes back.
+   */
+  function nearestPanel(piece, lists, cell) {
+    const cubes = new Map();
+    const p = piece.positions;
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    const key = (x, y, z) => ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
+    const cube = (value) => Math.max(-511, Math.min(511, Math.floor(value / cell)));
+    // Counted from a corner of the piece, which may be modelled far from nought.
+    const from = [0, 1, 2].map((k) => piece.min[k]);
+    lists.forEach((faces, list) => {
+      for (const face of faces) {
+        const a = [0, 0, 0];
+        const b = [0, 0, 0];
+        for (let k = 0; k < 3; k++) {
+          const at = face * 9 + k;
+          a[k] = cube(Math.min(p[at], p[at + 3], p[at + 6]) - from[k]);
+          b[k] = cube(Math.max(p[at], p[at + 3], p[at + 6]) - from[k]);
+          if (a[k] < low[k]) low[k] = a[k];
+          if (b[k] > high[k]) high[k] = b[k];
+        }
+        for (let x = a[0]; x <= b[0]; x++) {
+          for (let y = a[1]; y <= b[1]; y++) {
+            for (let z = a[2]; z <= b[2]; z++) {
+              const at = key(x, y, z);
+              const held = cubes.get(at);
+              if (held) held.push(face, list);
+              else cubes.set(at, [face, list]);
+            }
+          }
+        }
+      }
+    });
+    return (point) => {
+      const home = point.map((value, k) => cube(value - from[k]));
+      const last = Math.max(...home.map((value, k) => (
+        Math.max(Math.abs(value - low[k]), Math.abs(high[k] - value)))));
+      let best = 0;
+      let nearest = Infinity;
+      // Whatever is further out than this ring is at least this far away.
+      for (let ring = 0; ring <= last && nearest > ((ring - 1) * cell) ** 2; ring++) {
+        for (let x = Math.max(home[0] - ring, low[0]); x <= Math.min(home[0] + ring, high[0]); x++) {
+          for (let y = Math.max(home[1] - ring, low[1]); y <= Math.min(home[1] + ring, high[1]); y++) {
+            const face2 = Math.abs(x - home[0]) === ring || Math.abs(y - home[1]) === ring;
+            for (let z = home[2] - ring; z <= home[2] + ring; z += face2 || !ring ? 1 : ring * 2) {
+              const held = cubes.get(key(x, y, z));
+              if (!held) continue;
+              for (let i = 0; i < held.length; i += 2) {
+                const gap = distance(point, p, held[i] * 9);
+                // The bigger panel where two are as near, whichever cube came first.
+                if (gap < nearest || (gap === nearest && held[i + 1] < best)) {
+                  nearest = gap;
+                  best = held[i + 1];
+                }
+              }
+            }
+          }
+        }
+      }
+      return best;
+    };
   }
 
   /**
@@ -14545,7 +14640,12 @@ const FbxPanels = (function () {
       return shell.max[frame.length] - shell.min[frame.length] <= whole * COMPACT;
     };
 
-    // Then the skins: across every edge that does not fold.
+    // Then the skins: across every edge that does not fold. A triangle with no
+    // area faces nowhere, and parts nothing.
+    const turned = (a, b) => (!areas[a] || !areas[b] ? 1
+      : normals[a * 3] * normals[b * 3]
+        + normals[a * 3 + 1] * normals[b * 3 + 1]
+        + normals[a * 3 + 2] * normals[b * 3 + 2]);
     const limit = Math.cos((CREASE * Math.PI) / 180);
     const skins = sets(piece.triangleCount);
     for (let edge = 0; edge < edges.count; edge++) {
@@ -14554,38 +14654,59 @@ const FbxPanels = (function () {
         for (let j = i + 1; j < faces.length; j++) {
           const a = faces[i];
           const b = faces[j];
-          const turn = normals[a * 3] * normals[b * 3]
-            + normals[a * 3 + 1] * normals[b * 3 + 1]
-            + normals[a * 3 + 2] * normals[b * 3 + 2];
-          // A triangle with no area faces nowhere, and parts nothing.
-          if (turn > limit || !areas[a] || !areas[b] || compact(a)) skins.join(a, b);
+          if (turned(a, b) > limit || compact(a)) skins.join(a, b);
         }
       }
     }
-    const units = [...gatherUnits(piece, skins.find, areas, normals, seen).values()];
+
+    /* A whole side in one: two doors made as one loose piece, or parted by a
+     * gap too shallow to have counted. Looked at again with less of a fold
+     * asked for each time, until it comes apart into panels standing end to end
+     * with a door among them. A crease pressed along a door parts it into
+     * strips lying one above the other, which is how the two are told apart. */
+    const again = (unit) => {
+      const box = within(unit, frame);
+      const size = ([from, to]) => to - from;
+      if (unit.seen < least || !besides(box) || size(box.high) < 0.3
+        || size(box.along) <= DOOR) return [unit];
+      const inside = new Uint8Array(piece.triangleCount);
+      for (const face of unit.faces) inside[face] = 1;
+      for (const angle of SHALLOWER) {
+        const least2 = Math.max(least, unit.seen * 0.15);
+        const bend = Math.cos((angle * Math.PI) / 180);
+        const finer = sets(piece.triangleCount);
+        // Only the edges of this unit: the rest of the car may be a million.
+        for (const face of unit.faces) {
+          for (let corner = face * 3; corner < face * 3 + 3; corner++) {
+            if (edges.edgeAt[corner] < 0) continue;
+            for (const other of edges.meeting(edges.edgeAt[corner])) {
+              if (other > face && inside[other] && turned(face, other) > bend) {
+                finer.join(face, other);
+              }
+            }
+          }
+        }
+        const parts = [...gatherUnits(piece, finer.find, areas, normals, seen, unit.faces)
+          .values()];
+        const main = parts.filter((part) => part.seen >= least2)
+          .map((part) => ({ part, box: within(part, frame) }))
+          .filter((entry) => size(entry.box.high) > 0.3)
+          .sort((a, b) => a.box.along[0] - b.box.along[0]);
+        const apart = main.every((entry, i) => !i || (
+          main[i - 1].box.along[1] - entry.box.along[0]
+            < 0.3 * Math.min(size(entry.box.along), size(main[i - 1].box.along))));
+        if (main.length > 1 && apart
+          && main.some(({ part }) => kindOf(part, frame).kind === 'door')) return parts;
+      }
+      return [unit];
+    };
+    const units = [...gatherUnits(piece, skins.find, areas, normals, seen).values()]
+      .flatMap(again);
     for (const unit of units) for (let k = 0; k < 3; k++) unit.centre[k] /= unit.area || 1;
     const unitOf = new Int32Array(piece.triangleCount);
     units.forEach((unit, at) => { for (const face of unit.faces) unitOf[face] = at; });
 
-    // The ones that show enough to be a panel, biggest first, with the two
-    // sides of one sheet taken as the one panel they are.
-    const panelOf = new Int32Array(units.length).fill(-1);
-    const panels = [];
-    const order = units.map((_, at) => at).filter((at) => units[at].seen >= least)
-      .sort((a, b) => units[b].seen - units[a].seen);
-    for (const at of order) {
-      const same = panels.findIndex(
-        (panel) => outline(panel.skin, units[at], frame) > SAME_OUTLINE);
-      panelOf[at] = same >= 0 ? same : panels.length;
-      if (same < 0) panels.push({ skin: units[at] });
-    }
-    if (panels.length < 2) {
-      return panels.map(({ skin }) => ({ skin, faces: everyFace(piece.triangleCount) }));
-    }
-
-    /* The rest go to the panel they are joined to, along the most edge. Worked
-     * outwards a ring at a time, so the wall of a groove follows the skin it
-     * folds down from and not the wall it meets at the bottom. */
+    // Which of them are joined, and along how much edge.
     const borders = new Map();
     for (let edge = 0; edge < edges.count; edge++) {
       const meeting = new Set(edges.meeting(edge).map((face) => unitOf[face]));
@@ -14599,6 +14720,42 @@ const FbxPanels = (function () {
         }
       }
     }
+
+    // The ones that show enough to be a panel, biggest first, with the two
+    // sides of one sheet taken as the one panel they are.
+    // The frame the doors hang in is the body shell, where the two are joined.
+    const framing = (a, b) => {
+      const border = borders.get(a);
+      if (!border || !border.has(b)) return false;
+      const kinds = [kindOf(units[a], frame).kind, kindOf(units[b], frame).kind];
+      return kinds.includes('body shell') && kinds.includes('side');
+    };
+    const panelOf = new Int32Array(units.length).fill(-1);
+    const panels = [];
+    const boxes = units.map((unit) => within(unit, frame));
+    // A sill is mostly in the door's shadow, and shows less than it is.
+    const enough = units.map((unit, at) => !strip(boxes[at]) && (unit.seen >= least
+      || (unit.seen >= least / 2 && kindOf(unit, frame).kind === 'sill')));
+    // What is a panel on one side is one on the other, however it was lit upon.
+    const both = units.map((unit, at) => enough[at] || (unit.seen >= least / 3
+      && besides(boxes[at]) && boxes.some((box, other) => enough[other]
+        && twins(box, boxes[at]))));
+    const order = units.map((_, at) => at).filter((at) => both[at])
+      .sort((a, b) => units[b].seen - units[a].seen);
+    for (const at of order) {
+      const same = panels.findIndex(
+        (panel) => outline(panel.skin, units[at], frame) > SAME_OUTLINE
+          || framing(panel.at, at));
+      panelOf[at] = same >= 0 ? same : panels.length;
+      if (same < 0) panels.push({ skin: units[at], at });
+    }
+    if (panels.length < 2) {
+      return panels.map(({ skin }) => ({ skin, faces: everyFace(piece.triangleCount) }));
+    }
+
+    /* The rest go to the panel they are joined to, along the most edge. Worked
+     * outwards a ring at a time, so the wall of a groove follows the skin it
+     * folds down from and not the wall it meets at the bottom. */
     for (let moved = true; moved;) {
       const ring = [];
       for (const [at, border] of borders) {
@@ -14615,7 +14772,8 @@ const FbxPanels = (function () {
     }
     // And what is joined to nothing — a handle, a badge, the loose inside of a
     // door — to the panel with its outline, or failing that the nearest.
-    const skinFaces = panels.map(({ skin }) => skin.faces);
+    const closest = nearestPanel(piece, panels.map(({ skin }) => skin.faces),
+      (frame.max[frame.length] - frame.min[frame.length]) / 48);
     units.forEach((unit, at) => {
       if (panelOf[at] >= 0) return;
       let best = -1;
@@ -14624,16 +14782,7 @@ const FbxPanels = (function () {
         const agreed = outline(skin, unit, frame);
         if (agreed > most) { most = agreed; best = panel; }
       });
-      if (best < 0) {
-        let nearest = Infinity;
-        skinFaces.forEach((faces, panel) => {
-          for (const face of faces) {
-            const gap = distance(unit.centre, piece.positions, face * 9);
-            if (gap < nearest) { nearest = gap; best = panel; }
-          }
-        });
-      }
-      panelOf[at] = best;
+      panelOf[at] = best < 0 ? closest(unit.centre) : best;
     });
 
     const held = panels.map(() => []);
@@ -14649,24 +14798,43 @@ const FbxPanels = (function () {
 
   /* --------------------------------------------------------------- naming */
 
+  /** Whether a box is on one side of the car, rather than across it. */
+  const besides = ({ across }) => across[1] - across[0] < 0.45
+    && Math.abs((across[0] + across[1]) / 2 - 0.5) > 0.15;
+
+  /** Whether it is a thin length of something inside the body: a rib, a seam. */
+  const strip = ({ across, high }) => across[1] - across[0] < 0.12
+    && high[1] - high[0] < 0.12 && Math.abs((across[0] + across[1]) / 2 - 0.5) < 0.35;
+
+  /** Whether two boxes are each other's reflection, left for right. */
+  function twins(a, b) {
+    const near = (x, y, far) => Math.abs(x - y) < far;
+    return (a.across[0] + a.across[1] - 1) * (b.across[0] + b.across[1] - 1) < 0
+      && [0, 1].every((end) => near(a.along[end], b.along[end], 0.03)
+        && near(a.high[end], b.high[end], 0.05)
+        && near(a.across[end], 1 - b.across[1 - end], 0.08));
+  }
+
   /** What a panel is, from where it sits and the way it lies. */
   function kindOf(skin, frame) {
-    const { along, across, high } = within(skin, frame);
+    const box = within(skin, frame);
+    const { along, across, high } = box;
     const long = along[1] - along[0];
     const wide = across[1] - across[0];
     const tall = high[1] - high[0];
     const centre = (along[0] + along[1]) / 2;
     const middle = (across[0] + across[1]) / 2;
-    const sided = wide < 0.45 && Math.abs(middle - 0.5) > 0.15;
 
-    if (sided) {
+    if (besides(box)) {
       const side = middle < 0.5 ? 'left' : 'right';
       if (long < 0.1 && wide < 0.25 && tall < 0.35 && high[0] > 0.35 && centre > 0.45
         && Math.abs(middle - 0.5) > 0.35) return { kind: 'mirror', side };
       if (long > 0.25 && high[1] < (long > 0.4 ? 0.5 : 0.35)) return { kind: 'sill', side };
-      if (long > 0.12 && long < 0.42 && centre > 0.28 && centre < 0.72 && tall > 0.3
+      if (long > 0.12 && long < DOOR + 0.03 && centre > 0.28 && centre < 0.72 && tall > 0.3
         && along[0] > 0.18 && along[1] < 0.8) return { kind: 'door', side };
       if (long < 0.12 && tall < 0.25 && centre < 0.4 && high[0] > 0.3) return { kind: 'fuel flap', side };
+      // Doors that would not part, or the frame they hang in.
+      if (long > DOOR && tall > 0.3 && along[0] > 0.25 && along[0] < 0.5) return { kind: 'side', side };
       if (tall > 0.25 && centre > 0.6) return { kind: 'front fender', side };
       if (tall > 0.25 && centre < 0.55) return { kind: 'rear quarter', side };
       return { kind: 'panel', side };
@@ -14675,6 +14843,9 @@ const FbxPanels = (function () {
     if (centre > 0.6) return { kind: high[0] > 0.22 ? 'hood' : 'front bumper', side: null };
     if (centre < 0.35) {
       if (long < 0.2 && high[0] > 0.7) return { kind: 'rear spoiler', side: null };
+      // A pickup's stands well below its cab, and its tail is a door in it.
+      if (long > 0.2 && wide > 0.8 && tall > 0.3 && high[1] < 0.68) return { kind: 'bed', side: null };
+      if (long < 0.1 && tall > 0.3 && wide < 0.8) return { kind: 'tailgate', side: null };
       // Wings, deck and bumper in one, the way a mid-engined car opens.
       if (long > 0.25 && wide > 0.8 && tall > 0.5) return { kind: 'rear clamshell', side: null };
       if (high[0] < 0.35 && wide > 0.75) return { kind: 'rear bumper', side: null };
@@ -14691,13 +14862,34 @@ const FbxPanels = (function () {
    * stops at the middle of the car. A door reaching further back than that is
    * the only door, and what is behind it is the quarter. Two of anything else
    * are numbered, the one that shows most first.
+   *
+   * `whole` is the bodywork that did not need cutting. It keeps its own names,
+   * but a door among it is a door, and what looks like one beside it is not.
    */
-  function label(panels, frame, taken = []) {
+  function label(panels, frame, taken = [], whole = []) {
     const used = new Set([...taken].map((name) => String(name).toLowerCase()));
-    const read = panels.map((panel) => ({ panel, ...kindOf(panel.skin, frame) }));
+    const read = [...panels, ...whole].map((panel) => ({
+      panel, box: within(panel.skin, frame), ...kindOf(panel.skin, frame),
+    }));
+    // A hair's breadth either side of a rule is no reason for a car to have a
+    // fender on its left and something else on its right.
+    for (const entry of read) {
+      const other = entry.side && read.find((one) => one.side && one !== entry
+        && twins(one.box, entry.box) && one.panel.skin.seen > entry.panel.skin.seen);
+      if (other) entry.kind = other.kind;
+    }
     for (const side of ['left', 'right']) {
-      const doors = read.filter((entry) => entry.kind === 'door' && entry.side === side)
-        .sort((a, b) => b.panel.skin.seen - a.panel.skin.seen).slice(0, 2);
+      const like = read.filter((entry) => entry.kind === 'door' && entry.side === side)
+        .sort((a, b) => b.panel.skin.seen - a.panel.skin.seen);
+      const doors = like.filter((entry, i) => i < 2
+        && entry.panel.skin.seen >= like[0].panel.skin.seen * 0.42);
+      // A scrap the height and the place of a door, and not one.
+      for (const entry of like) {
+        if (doors.includes(entry)) continue;
+        const { along, high } = entry.box;
+        if (high[1] < 0.45) entry.kind = 'sill';
+        else entry.kind = along[0] + along[1] > 1.1 ? 'front fender' : 'rear quarter';
+      }
       const back = ({ panel: { skin } }) => within(skin, frame).along[0];
       doors.sort((a, b) => back(b) - back(a));
       if (doors.length === 2) {
@@ -14709,7 +14901,8 @@ const FbxPanels = (function () {
         doors[0].kind = 'rear door';
       }
     }
-    for (const entry of [...read].sort((a, b) => b.panel.skin.seen - a.panel.skin.seen)) {
+    const naming = read.slice(0, panels.length);
+    for (const entry of [...naming].sort((a, b) => b.panel.skin.seen - a.panel.skin.seen)) {
       const plain = `${entry.side ? `${entry.side} ` : ''}${entry.kind}`;
       const name = plain[0].toUpperCase() + plain.slice(1);
       let wanted = name;
@@ -14717,7 +14910,7 @@ const FbxPanels = (function () {
       used.add(wanted.toLowerCase());
       entry.name = wanted;
     }
-    return read.map(({ panel, name }) => ({ ...panel, name }));
+    return naming.map(({ panel, name }) => ({ ...panel, name }));
   }
 
   /* ---------------------------------------------------------- the whole car */
@@ -14764,20 +14957,22 @@ const FbxPanels = (function () {
     const least = Math.max(1, shown * LEAST);
 
     const cuts = [];
+    const whole = [];
     const left = new Set(skip);
     const wanted = only || body.map(({ which }) => which).filter((which) => !left.has(which));
     for (const which of wanted) {
       const { piece, faces } = slices.get(which) || { piece: pieces[which], faces: null };
       const pixels = faces ? Uint32Array.from(faces, (face) => seen[which][face]) : seen[which];
       const panels = cut(piece, pixels, frame, { least, weld: edits.weldCorners });
-      if (panels.length < 2) continue;
+      if (panels.length < 2) { whole.push(...panels); continue; }
       for (const panel of panels) if (faces) panel.faces = edits.through(faces, panel.faces);
-      const inside = new Set(faces || []);
+      const inside = new Uint8Array(pieces[which].triangleCount);
+      for (const face of faces || []) inside[face] = 1;
       const rest = faces && faces.length < pieces[which].triangleCount
-        ? everyFace(pieces[which].triangleCount).filter((face) => !inside.has(face)) : null;
+        ? everyFace(pieces[which].triangleCount).filter((face) => !inside[face]) : null;
       cuts.push({ which, panels, rest });
     }
-    const named = label(cuts.flatMap(({ panels }) => panels), frame, taken);
+    const named = label(cuts.flatMap(({ panels }) => panels), frame, taken, whole);
     let at = 0;
     for (const entry of cuts) {
       entry.panels = entry.panels.map(() => named[at++]);
@@ -18570,6 +18765,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     splitPanels: $('split-panels'),
     partMerge: $('part-merge'),
     partDelete: $('part-delete'),
+    undo: $('undo'),
+    redo: $('redo'),
     restoreAll: $('restore-all'),
     spinToggle: $('spin-toggle'),
     groundToggle: $('ground-toggle'),
@@ -18699,6 +18896,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
   let segments = null;
   let baseSegments = null;
   const history = { past: [], future: [] };
+  //: How many edits can be taken back. The oldest is let go past that, and the
+  //: way back from further on is Restore all.
+  const UNDO_LEVELS = 5;
   /** Materials added to the file's own, and how many of them the scene is
    *  currently using: undo hides the last one rather than renumbering the
    *  palette underneath the parts that were assigned earlier slots. */
@@ -20267,6 +20467,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
    */
   function applyEdit(next, note) {
     history.past.push(snapshot());
+    if (history.past.length > UNDO_LEVELS) history.past.shift();
     history.future.length = 0;
     restore(Array.isArray(next) ? { segments: next, extras: extraCount } : next);
     refreshEdited(note);
@@ -20780,6 +20981,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
       ? `${selectedParts.length} parts are picked — click one on its own to rename it`
       : 'What this part is called — Enter to keep it, Escape to leave it';
     fillMaterialChoices(part);
+    const steps = (button, held, word, key) => {
+      button.disabled = !held.length || !builtPieces;
+      button.title = held.length
+        ? `${word} — ${held.length} step${held.length === 1 ? '' : 's'} (${key})`
+        : `Nothing to ${word.toLowerCase()} (${key})`;
+    };
+    steps(dom.undo, history.past, 'Undo', 'Ctrl+Z');
+    steps(dom.redo, history.future, 'Redo', 'Ctrl+Y');
     dom.restoreAll.hidden = !edited() && !history.past.length;
     dom.restoreAll.disabled = !edited();
   }
@@ -24819,6 +25028,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     });
     dom.partMerge.addEventListener('click', () => mergeParts(selectedParts));
     dom.partDelete.addEventListener('click', () => deleteParts(selectedParts));
+    dom.undo.addEventListener('click', undoEdit);
+    dom.redo.addEventListener('click', redoEdit);
     dom.restoreAll.addEventListener('click', restoreAll);
 
     document.addEventListener('keydown', (event) => {

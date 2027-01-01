@@ -1588,6 +1588,38 @@ check('and every triangle in exactly one of them',
   halves.flatMap(({ faces }) => [...faces]).sort((a, b) => a - b).join(',')
     === [...FbxEdits.every(strip.triangleCount)].join(','));
 
+console.log('\npanels: two doors that are one piece');
+/* The side of a crew cab: two doors made as one sheet a third of the car long,
+ * with a gap between them that falls away at only 12 degrees. Nothing in it
+ * folds by the 35 the rest of the car is cut at. */
+const cabSide = (() => {
+  const dip = 0.02 * Math.tan((12 * Math.PI) / 180);
+  const along = [[-0.52, 0], [0.22, 0], [0.24, dip], [0.26, 0], [0.98, 0]];
+  const quads = along.slice(1).map(([z, depth], i) => [along[i], [z, depth]]);
+  const corners = quads.flatMap(([[z0, d0], [z1, d1]]) => {
+    const [a, b, c, d] = [[0.95 - d0, 0.1, z0], [0.95 - d1, 0.1, z1],
+      [0.95 - d1, 0.7, z1], [0.95 - d0, 0.7, z0]];
+    return [a, b, c, a, c, d];
+  });
+  return {
+    name: 'side', positions: Float32Array.from(corners.flat()),
+    normals: new Float32Array(corners.length * 3), uvs: new Float32Array(0),
+    materials: new Float32Array(corners.length), triangleCount: corners.length / 3,
+    min: [0.95 - dip, 0.1, -0.52], max: [0.95, 0.7, 0.98],
+  };
+})();
+const cabFrame = { up: 1, length: 2, side: 0, front: 1, left: 1, min: [-1, 0, -2], max: [1, 1, 2] };
+const cabCut = FbxPanels.cut(cabSide, new Uint32Array(8).fill(50), cabFrame,
+  { least: 120, weld: FbxEdits.weldCorners });
+check('they come apart at the shallow gap between them', cabCut.length === 2,
+  cabCut.map(({ faces }) => `[${[...faces].join(' ')}]`).join(' '));
+check('and are its front and its rear door',
+  FbxPanels.label(cabCut, cabFrame).map(({ name }) => name).sort().join(', ')
+    === 'Left front door, Left rear door');
+check('unless there is a whole door beside them that they are only scraps of',
+  !FbxPanels.label(cabCut, cabFrame, [], [{ skin: { ...cabCut[0].skin, seen: 9999 } }])
+    .some(({ name }) => /door/.test(name)));
+
 console.log('\npanels: which way a car stands');
 const block = (name, min, max) => ({
   name, min, max, triangleCount: 0, positions: new Float32Array(0),
@@ -1636,6 +1668,9 @@ check('two doors a side where the front one stops at the middle',
 check('and one where it does not, with the quarter behind it',
   calledAs([[[0.41, 0.67], [0.05, 0.12], [0.11, 0.63]], [[0.24, 0.43], [0.01, 0.22], [0.11, 0.88]]])
     === 'Left door, Left rear quarter');
+check('a pickup has a bed, and a tailgate at the end of it',
+  calledAs([[[0.02, 0.34], [0, 1], [0.14, 0.63]], [[0, 0.03], [0.13, 0.87], [0.21, 0.63]]])
+    === 'Bed, Tailgate');
 check('two of the same are numbered',
   calledAs([[[0.28, 0.5], [0.23, 0.77], [0.9, 1]], [[0.48, 0.53], [0.22, 0.78], [0.9, 0.96]]])
     === 'Roof, Roof 2');

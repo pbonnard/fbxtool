@@ -157,6 +157,40 @@ async function main() {
       `${back.parts} parts, ${back.triangles.toLocaleString()} triangles`);
     check('and the report stops describing an edit', !back.reported && !back.edits);
 
+    /* ---- the buttons, and how far back they go. Seven renames are two more
+     * than are kept, so five steps back is the second name and not the file's. */
+    const limit = await page.evaluate(() => {
+      const { fbxtool } = window;
+      const undo = document.getElementById('undo');
+      const redo = document.getElementById('redo');
+      const named = () => fbxtool.partTable[0].name;
+      const original = named();
+      fbxtool.restoreAll();
+      for (let i = 1; i <= 7; i++) fbxtool.renamePart(0, `step ${i}`);
+      const fresh = { undo: undo.disabled, redo: redo.disabled };
+      let back = 0;
+      while (!undo.disabled && back < 20) { undo.click(); back++; }
+      const oldest = named();
+      let forward = 0;
+      while (!redo.disabled && forward < 20) { redo.click(); forward++; }
+      const newest = named();
+      undo.click();
+      fbxtool.renamePart(0, 'another way');
+      const branched = redo.disabled;
+      document.getElementById('restore-all').click();
+      return { original, fresh, back, oldest, forward, newest, branched, restored: named() };
+    });
+    check('the undo button goes five edits back, and no further',
+      !limit.fresh.undo && limit.fresh.redo && limit.back === 5 && limit.oldest === 'step 2',
+      `${limit.back} steps, to ${limit.oldest}`);
+    check('the redo button as many forward, until something else is done',
+      limit.forward === 5 && limit.newest === 'step 7' && limit.branched);
+    check('and restore all still reaches the file from beyond them',
+      limit.restored === limit.original, limit.restored);
+    await reload(page, file);
+    check('a file freshly opened has nothing to undo or redo',
+      await page.isDisabled('#undo') && await page.isDisabled('#redo'));
+
     // ---- split
     const splittable = await page.evaluate(() => {
       // Try the parts in turn: the first that comes apart is the one to use.

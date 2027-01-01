@@ -39,6 +39,8 @@
     splitPanels: $('split-panels'),
     partMerge: $('part-merge'),
     partDelete: $('part-delete'),
+    undo: $('undo'),
+    redo: $('redo'),
     restoreAll: $('restore-all'),
     spinToggle: $('spin-toggle'),
     groundToggle: $('ground-toggle'),
@@ -168,6 +170,9 @@
   let segments = null;
   let baseSegments = null;
   const history = { past: [], future: [] };
+  //: How many edits can be taken back. The oldest is let go past that, and the
+  //: way back from further on is Restore all.
+  const UNDO_LEVELS = 5;
   /** Materials added to the file's own, and how many of them the scene is
    *  currently using: undo hides the last one rather than renumbering the
    *  palette underneath the parts that were assigned earlier slots. */
@@ -1736,6 +1741,7 @@
    */
   function applyEdit(next, note) {
     history.past.push(snapshot());
+    if (history.past.length > UNDO_LEVELS) history.past.shift();
     history.future.length = 0;
     restore(Array.isArray(next) ? { segments: next, extras: extraCount } : next);
     refreshEdited(note);
@@ -2249,6 +2255,14 @@
       ? `${selectedParts.length} parts are picked — click one on its own to rename it`
       : 'What this part is called — Enter to keep it, Escape to leave it';
     fillMaterialChoices(part);
+    const steps = (button, held, word, key) => {
+      button.disabled = !held.length || !builtPieces;
+      button.title = held.length
+        ? `${word} — ${held.length} step${held.length === 1 ? '' : 's'} (${key})`
+        : `Nothing to ${word.toLowerCase()} (${key})`;
+    };
+    steps(dom.undo, history.past, 'Undo', 'Ctrl+Z');
+    steps(dom.redo, history.future, 'Redo', 'Ctrl+Y');
     dom.restoreAll.hidden = !edited() && !history.past.length;
     dom.restoreAll.disabled = !edited();
   }
@@ -6288,6 +6302,8 @@
     });
     dom.partMerge.addEventListener('click', () => mergeParts(selectedParts));
     dom.partDelete.addEventListener('click', () => deleteParts(selectedParts));
+    dom.undo.addEventListener('click', undoEdit);
+    dom.redo.addEventListener('click', redoEdit);
     dom.restoreAll.addEventListener('click', restoreAll);
 
     document.addEventListener('keydown', (event) => {
