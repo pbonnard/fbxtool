@@ -139,6 +139,11 @@ async function main() {
 
   const browser = await launch(chromium);
   const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  // The File System Access API's own Save dialog is native, and Playwright has
+  // no way to drive one — asked to behave the way a browser without the API
+  // already does, which falls through to the anchor download these tests wait
+  // for. `addInitScript` reapplies on every navigation this page makes.
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   const written = [];
@@ -268,6 +273,9 @@ async function main() {
       }
       await page.selectOption('#export-format', format.value);
       await page.click('#export-gltf');
+      if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+        await page.click('#export-confirm');
+      }
       const until = Date.now() + 300000;
       while (written.length < format.files && Date.now() < until) {
         await page.waitForTimeout(150);

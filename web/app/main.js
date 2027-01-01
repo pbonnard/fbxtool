@@ -54,6 +54,12 @@
     resetView: $('reset-view'),
     exportGltf: $('export-gltf'),
     exportFormat: $('export-format'),
+    exportMenu: $('export-menu'),
+    exportShadersRow: $('export-shaders-row'),
+    exportShadersToggle: $('export-shaders-toggle'),
+    exportMenuWarnings: $('export-menu-warnings'),
+    exportCancel: $('export-cancel'),
+    exportConfirm: $('export-confirm'),
     tabs: document.querySelectorAll('.tab'),
     tree: $('tree'),
     stage: $('stage'),
@@ -141,6 +147,8 @@
   let missingTextures = [];
   /** Named, supplied, and still not an image this can draw. */
   let unreadableTextures = [];
+  /** Named, supplied, decoded — and carrying nothing, so dropped. */
+  let blankTextures = [];
   /** The palette on screen, its materials grouped, and the user's edits. */
   let currentPalette = [];
   let materialGroups = [];
@@ -711,6 +719,7 @@
     const textures = await resolveTextures(currentPalette);
     missingTextures = textures.missing;
     unreadableTextures = textures.unreadable;
+    blankTextures = textures.blank;
     await viewer.setTextures(textures.images);
     await viewer.setFinishTextures(textures.finish);
     await viewer.setBumpTextures(textures.bump);
@@ -806,6 +815,7 @@
     objectIndex = emptyIndex();
     missingTextures = [];
     unreadableTextures = [];
+    blankTextures = [];
 
     dom.panel.innerHTML = placeholders.report;
     dom.tree.innerHTML = placeholders.records;
@@ -2605,6 +2615,10 @@
       text += ` · supplied but unreadable: ${textures.unreadable.join(', ')}`
         + ' — save as PNG or JPEG';
     }
+    if ((textures.blank || []).length) {
+      text += ` · blank, so dropped: ${textures.blank.join(', ')}`
+        + ' — the flat factor beside it is drawn instead';
+    }
     return text;
   }
 
@@ -2965,8 +2979,57 @@
     if (selectedPart >= 0) setSelectedPart(selectedPart);
   }
 
-  /** Hand the browser a file to save. */
-  function download(blob, name) {
+  /** What a save dialog calls the format, and the extension it files it under. */
+  const SAVE_TYPES = {
+    fbx: { description: 'FBX model', ext: '.fbx' },
+    glb: { description: 'glTF binary', ext: '.glb' },
+    gltf: { description: 'glTF JSON', ext: '.gltf' },
+    bin: { description: 'glTF buffer', ext: '.bin' },
+    zip: { description: 'Zip archive', ext: '.zip' },
+    json: { description: 'Material assignment', ext: '.json' },
+  };
+
+  /**
+   * Hand the browser a file to save — asking where, when the browser can ask.
+   *
+   * The File System Access API puts up the same Save dialog a desktop
+   * application would and hands back a handle to write into; Chromium has it,
+   * Firefox and Safari do not. Where it is missing, or where the user's own
+   * Cancel in that dialog is the answer, the fall-through is an anchor with a
+   * `download` attribute — the browser's own choice of folder, the one this
+   * always did before there was a dialog to ask instead.
+   *
+   * A `showSaveFilePicker` call only carries the click that led to it for a
+   * few seconds; a big model whose textures take longer than that to encode
+   * would lose it before the byte string is ready to save. That failure and
+   * an unsupported browser look the same from here, and are treated the same
+   * way — quietly, since the file the anchor produces underneath is the same
+   * file either way. Only the user's own Cancel is worth telling the caller
+   * about, since that is the one case where nothing should be saved at all.
+   */
+  async function download(blob, name) {
+    if (window.showSaveFilePicker) {
+      const ext = (name.match(/\.[^.]+$/) || [''])[0].slice(1).toLowerCase();
+      const kind = SAVE_TYPES[ext] || { description: 'File', ext: ext ? `.${ext}` : '' };
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: [{
+            description: kind.description,
+            accept: { [blob.type || 'application/octet-stream']: [kind.ext] },
+          }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return;
+      } catch (error) {
+        if (error && error.name === 'AbortError') throw error;
+        // Any other failure — the gesture the click carried has run out, the
+        // permission was refused, a corner this API has not shipped yet —
+        // falls through to the anchor below rather than losing the export.
+      }
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -4194,9 +4257,14 @@
    * buffer, which is two downloads and the browser asking whether you meant
    * it; an `.fbx` is what the rest of this tool reads, written back out.
    */
-  async function exportGltf() {
+  async function exportGltf(options) {
     if (!currentMesh) return;
     const format = (dom.exportFormat && dom.exportFormat.value) || 'glb';
+    /* Asked for explicitly by the export menu, which is where this is
+     * actually decided now — the viewport's own switch answers a different
+     * question and is only where the choice defaults from. */
+    const acShaders = options && typeof options.acShaders === 'boolean'
+      ? options.acShaders : shadersOn();
     try {
       dom.exportGltf.disabled = true;
       setStatus(`Writing ${EXPORT_NAMES[format] || 'the model'}…`);
@@ -4226,10 +4294,9 @@
         textures,
         upAxis: dom.upSelect.value,
         flips: flips.slice(),
-        /* And which reading of a game's material is the one being written,
-         * which is the same switch the viewer is drawing by: what you are
-         * looking at is what comes out. */
-        acShaders: shadersOn(),
+        // Which reading of a game's material is the one being written, asked
+        // for in the export menu rather than taken from the viewport.
+        acShaders,
       };
       let stats;
       if (format === 'fbx') {
@@ -4241,7 +4308,7 @@
           settings: { unitScale: centimetres },
         }));
         const bytes = await FbxOut.serialise(built.tree);
-        download(new Blob([bytes], { type: 'application/octet-stream' }), `${stem}.fbx`);
+        await download(new Blob([bytes], { type: 'application/octet-stream' }), `${stem}.fbx`);
         stats = built.stats;
         stats.bytes = bytes.length;
         stats.files = [`${stem}.fbx`];
@@ -4265,25 +4332,25 @@
             { name: `${stem}.bin`, bytes: bin },
           ]);
           if (archive) {
-            download(new Blob([archive], { type: 'application/zip' }), `${stem}.zip`);
+            await download(new Blob([archive], { type: 'application/zip' }), `${stem}.zip`);
             stats.bytes = archive.length;
             stats.files = [`${stem}.zip`];
           } else {
             // Somewhere with no deflate to offer: the two files separately
             // beats an archive nothing can open.
-            download(new Blob([bin], { type: 'application/octet-stream' }), `${stem}.bin`);
-            download(new Blob([text], { type: 'model/gltf+json' }), `${stem}.gltf`);
+            await download(new Blob([bin], { type: 'application/octet-stream' }), `${stem}.bin`);
+            await download(new Blob([text], { type: 'model/gltf+json' }), `${stem}.gltf`);
             stats.bytes = text.length + bin.length;
             stats.files = [`${stem}.gltf`, `${stem}.bin`];
           }
         } else {
-          download(new Blob([built.glb], { type: 'model/gltf-binary' }), `${stem}.glb`);
+          await download(new Blob([built.glb], { type: 'model/gltf-binary' }), `${stem}.glb`);
           stats.files = [`${stem}.glb`];
         }
       }
       const missingMaps = unwrittenMaps(images, textures);
       stats.format = format;
-      stats.acShaders = shadersOn();
+      stats.acShaders = acShaders;
       stats.dropped = currentGeometry ? null : reportDropped(stats, missingMaps);
       lastExport = stats;
       const instanced = stats.triangles > stats.stored
@@ -4300,12 +4367,135 @@
             : 'materials approximated'}`)
         + describeDropped(stats.dropped), 'ok');
     } catch (error) {
-      console.error(error);
-      setStatus(`Could not write the ${EXPORT_NAMES[format] || 'model'}: `
-        + `${error.message}`, 'error');
+      // The save dialog's own Cancel, not a failure to write anything — there
+      // is nothing wrong to report, only nothing that happened.
+      if (error && error.name === 'AbortError') {
+        setStatus('Export cancelled.');
+      } else {
+        console.error(error);
+        setStatus(`Could not write the ${EXPORT_NAMES[format] || 'model'}: `
+          + `${error.message}`, 'error');
+      }
     } finally {
       dom.exportGltf.disabled = !currentMesh;
     }
+  }
+
+  /**
+   * What the format picked in the export menu cannot carry, for the scene
+   * about to be written.
+   *
+   * Some of this is true of every export this tool writes, whatever the
+   * format: the car's own light sources and its animation clips are read for
+   * the viewport alone, and no writer here has ever put either into a file.
+   * The rest genuinely depends on the format, or on what the scene actually
+   * has to lose — a car with no detail map loses nothing by the detail map
+   * having nowhere to keep its own tiling.
+   */
+  function exportWarnings(format) {
+    const warnings = [
+      "the car's own light sources — read for the viewport, never written out",
+      'animation clips — the clip slider is a preview; no writer here puts one in a file',
+    ];
+    if (format === 'fbx') {
+      warnings.push('opacity and transmission share FBX\'s one field for how much of a '
+        + 'surface is there — a windscreen at a quarter alpha and full transmission comes '
+        + 'out as the product of the two, not as either on its own');
+    } else {
+      warnings.push('a game\'s own shader parameters beyond glTF\'s material fields — its '
+        + 'stated reflectance, a clear coat, per-map tiling — are kept in `extras`, which a '
+        + "viewer that only knows plain glTF ignores");
+    }
+    if ((currentPalette || []).some((entry) => entry.textures && entry.textures.detail)) {
+      warnings.push('a detail map\'s own tiling — neither format has a second set of '
+        + 'coordinates to tile it by, so it is baked into the base picture at whichever size '
+        + 'fits and cannot be retiled on its own afterwards');
+    }
+    if (currentGeometry) {
+      warnings.push('the rest of the scene — only the geometry picked from the list above is '
+        + 'written, not the whole file');
+    }
+    return warnings;
+  }
+
+  /**
+   * Ask, at the moment of export, which reading of a game's material to
+   * write — rather than silently taking whatever the viewport happens to be
+   * shaded with — and say plainly what the chosen format cannot carry either
+   * way, so exporting is a decision rather than a surprise read out of a
+   * README later.
+   *
+   * The game-material row only appears where there is a choice to make: a
+   * file with nothing the game's own shading applies to gets no row. Where it
+   * does, it defaults to whatever the viewport currently shows — the least
+   * surprising guess — and can be changed for this export alone without
+   * touching the viewport at all. The warnings below it stand regardless, and
+   * update if the format is changed with the menu still open.
+   */
+  function bindExportMenu() {
+    const renderWarnings = () => {
+      const format = (dom.exportFormat && dom.exportFormat.value) || 'glb';
+      dom.exportMenuWarnings.replaceChildren(...exportWarnings(format).map((text) => {
+        const item = document.createElement('li');
+        item.textContent = text;
+        return item;
+      }));
+    };
+    /**
+     * Where the menu lands, worked out from the button rather than trusted to
+     * CSS: fixed positioning answers to the viewport and not to `.stage`'s
+     * clip or the toolbar's own wrap, so nothing upstream can still cut the
+     * confirm button off — but nothing upstream is telling it where the
+     * button ended up either, and that has to be measured instead.
+     */
+    const positionMenu = () => {
+      const margin = 8;
+      const button = dom.exportGltf.getBoundingClientRect();
+      const width = dom.exportMenu.offsetWidth;
+      let left = button.right - width;
+      left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+      let top = button.bottom + 6;
+      const height = dom.exportMenu.offsetHeight;
+      // Below the button by default; above it instead where below would run
+      // off the bottom of the window, which a tall list of warnings can do on
+      // a short one.
+      if (top + height > window.innerHeight - margin) {
+        top = Math.max(margin, button.top - 6 - height);
+      }
+      dom.exportMenu.style.left = `${left}px`;
+      dom.exportMenu.style.top = `${top}px`;
+    };
+    const openMenu = () => {
+      if (!currentMesh) return;
+      const has = !dom.shadersLabel.hidden;
+      dom.exportShadersRow.hidden = !has;
+      if (has) dom.exportShadersToggle.checked = dom.shadersToggle.checked;
+      renderWarnings();
+      dom.exportMenu.hidden = false;
+      positionMenu();
+    };
+    const closeMenu = () => { dom.exportMenu.hidden = true; };
+
+    dom.exportGltf.addEventListener('click', openMenu);
+    dom.exportFormat.addEventListener('change', () => {
+      if (!dom.exportMenu.hidden) renderWarnings();
+    });
+    dom.exportCancel.addEventListener('click', closeMenu);
+    dom.exportConfirm.addEventListener('click', () => {
+      const acShaders = !dom.exportShadersRow.hidden && dom.exportShadersToggle.checked;
+      closeMenu();
+      exportGltf({ acShaders });
+    });
+    // A click anywhere else is the same answer as Cancel — the menu is a
+    // question, not a mode to leave open over the rest of the toolbar.
+    document.addEventListener('pointerdown', (event) => {
+      if (dom.exportMenu.hidden) return;
+      if (event.target.closest('.export-wrap')) return;
+      closeMenu();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (!dom.exportMenu.hidden && event.key === 'Escape') closeMenu();
+    });
   }
 
   /**
@@ -4557,9 +4747,24 @@
    *
    * A file with no shader name is not a game's material and gets nothing here
    * — its `fresnelC` would be a parameter it never wrote.
+   *
+   * Nor is a name that merely looks like one. `ShaderName` is filled in from a
+   * `.kn5`'s own field, but also from a glTF's `extras.shader` on the way back
+   * in — and this project writes that `extras` field on every material it
+   * exports, game or not, so the name survives round-trips of its own. Worse,
+   * some Sketchfab downloads arrive already carrying a cosmetic label there —
+   * a BMW's glass stated `PBR_Blend(d_glass)`, put there by whatever exporter
+   * made the file, months before this tool ever saw it. Read at face value
+   * that is a `ShaderName` with no `ks` in it anywhere, and every one of
+   * `fresnelC`, `ksAmbient`, `ksDiffuse` a scalar reads off it is a default
+   * this material never asked for — a stated `metallicFactor` of 1 came back
+   * exported as 0, the real number thrown away for one nobody wrote. `ks`,
+   * or a house alias of it, is what every shader the game ships actually
+   * starts with; nothing else is asked to mean one.
    */
   function acSurface(props) {
     if (typeof props.ShaderName !== 'string' || !props.ShaderName) return null;
+    if (!FbxAcShaders.alias(props.ShaderName).startsWith('ks')) return null;
     const scalar = FbxAcShaders.statedScalar(props);
     return {
       weight: FbxAcShaders.lightWeight(scalar),
@@ -4614,6 +4819,15 @@
      * the base colour's is carrying the one that would otherwise be wrong. */
     const placement = [baseColor, ...Object.values(rest)]
       .find((map) => map && map.uvScale) || null;
+    /* And whether the picture repeats past its own edges, taken the same way
+     * round and for the same reason.
+     *
+     * A coordinate that runs outside 0 to 1 means one thing under a repeating
+     * texture and another under a clamped one, and a file states which per
+     * texture. This car's sunstrip carries UVs from -0.36 to 1.36 with the
+     * picture clamped: read as repeating, the word across the top of the
+     * windscreen is drawn three times over and none of them where it belongs. */
+    const bound = baseColor || Object.values(rest).find(Boolean) || null;
     return {
       name: material.displayName,
       uid: material.uid,
@@ -4664,6 +4878,9 @@
       // How that picture is placed on the surface, where the file moves it.
       uvScale: placement ? placement.uvScale.slice() : null,
       uvOffset: placement ? placement.uvOffset.slice() : null,
+      // And whether it repeats past its edges or is held to them.
+      wrapS: bound ? bound.wrapS : 10497,
+      wrapT: bound ? bound.wrapT : 10497,
       /* How many times the grain is tiled across the surface.
        *
        * The game states it beside the map, and it is the whole of what makes a
@@ -5020,15 +5237,23 @@
       }
       material[field] = layerOf.get(key);
     }
-    if (!requests.length) return { images: [], missing: [], unreadable: [], requested: 0 };
+    if (!requests.length) {
+      return { images: [], names: [], missing: [], unreadable: [], requested: 0 };
+    }
 
+    const named = (request) => baseName(request.path) || request.name;
     const decoded = await Promise.all(requests.map((r) => decodeTexture(r, suppliedImages)));
 
     // Compact the layers so only successfully decoded images take a slot.
     const remap = new Map();
     const images = [];
+    const names = [];
     decoded.forEach((image, index) => {
-      if (image) { remap.set(index, images.length); images.push(image); }
+      if (image) {
+        remap.set(index, images.length);
+        images.push(image);
+        names.push(named(requests[index]));
+      }
     });
     for (const material of palette) {
       material[field] = remap.has(material[field]) ? remap.get(material[field]) : -1;
@@ -5039,11 +5264,11 @@
     // what they have already dropped in is the tool being wrong about its own
     // state rather than about theirs.
     const failed = requests.filter((_, index) => !decoded[index]);
-    const named = (request) => baseName(request.path) || request.name;
     const absent = (request) =>
       !request.embedded && !suppliedFor(suppliedImages, named(request));
     return {
       images,
+      names,
       missing: failed.filter(absent).map(named),
       unreadable: failed.filter((r) => !absent(r)).map(named),
       requested: requests.length,
@@ -5203,6 +5428,46 @@
   }
 
   /**
+   * Whether a metallic-roughness picture carries nothing at all, rather than
+   * a texel this reader should trust.
+   *
+   * A grain neutralises itself at its own average, so a flat one costs
+   * nothing to keep — but this map is read straight, roughness out of green
+   * and metalness out of blue, and a flat texel of zero states both as
+   * literally as a texel that varies does. The 2005 Chrysler Crossfire
+   * SRT6's own body wears a 2048-square metallic-roughness map that is
+   * `rgba(0, 0, 0, 0)` corner to corner — every channel, alpha included,
+   * which is not a colour anyone painted but a bake that never wrote — and
+   * trusted as stated it turns a paint the file's own factor says is 96%
+   * metal and fully rough into a mirror-smooth dielectric, ready to throw
+   * back whatever the room around it is however dark. Dropped instead, the
+   * material falls back to the flat factors it states beside the map, the
+   * same as a material that bound no map at all.
+   *
+   * Held to alpha alone rather than to colour: a texture properly baked
+   * black — metalness and roughness both meant as zero — still says so with
+   * an opaque alpha, since nothing else would composite correctly. Zero
+   * alpha across the whole of it is what a failed write leaves behind, not
+   * what an author sets out to draw.
+   */
+  function imageIsBlank(image, edge = 32) {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = edge;
+      canvas.height = edge;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(image, 0, 0, edge, edge);
+      const pixels = context.getImageData(0, 0, edge, edge).data;
+      for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] !== 0) return false;
+      }
+      return true;
+    } catch (error) {
+      return false;                // unreadable pixels: take it as it comes
+    }
+  }
+
+  /**
    * The colour of a skin's paint chip, from the file it came in.
    *
    * Drawn at its own size and read back straight: a chip is sixty-four pixels
@@ -5284,10 +5549,17 @@
     // to be turned into one, and the strength is what says how deep it reads.
     const kinds = relief.images.map((image) => looksLikeNormalMap(image));
     const scales = grain.images.map((image) => detailScale(image));
+    // A metallic-roughness map that decoded to nothing wearable, unlike a
+    // grain's flat colour, is not something a factor beside it can neutralise
+    // — dropped here so the shader falls back to those factors outright.
+    const finishBlank = finish.images.map((image) => imageIsBlank(image));
     for (const material of palette) {
       const layer = material.bumpLayer;
       material.bumpIsNormalMap = layer >= 0 ? kinds[layer] : false;
       material.bumpStrength = material.bumpIsNormalMap ? 1 : BUMP_RELIEF;
+      if (material.finishLayer >= 0 && finishBlank[material.finishLayer]) {
+        material.finishLayer = -1;
+      }
       const read = material.detailLayer >= 0 ? scales[material.detailLayer] : null;
       /* A picture that turned out to be no grain is dropped rather than
        * multiplied in. The tiling goes with it, since that is what the export
@@ -5329,6 +5601,9 @@
       unreadable: [...new Set([...base.unreadable, ...finish.unreadable,
         ...relief.unreadable, ...grain.unreadable, ...glow.unreadable,
         ...fine.unreadable, ...finish2.unreadable])],
+      // Named, decoded, and dropped for carrying nothing — a metal-rough map
+      // corner-to-corner at rgba(0,0,0,0), say.
+      blank: [...new Set(finish.names.filter((_, index) => finishBlank[index]))],
       finish: finish.images,
       bump: relief.images,
       detail: grain.images,
@@ -5897,6 +6172,7 @@
       const textures = await resolveTextures(built.palette);
       missingTextures = textures.missing;
       unreadableTextures = textures.unreadable;
+      blankTextures = textures.blank;
       installPalette(built.palette, built.mesh);
       await viewer.setTextures(textures.images);
       await viewer.setFinishTextures(textures.finish);
@@ -6112,6 +6388,7 @@
       const textures = await resolveTextures(palette);
       missingTextures = textures.missing;
       unreadableTextures = textures.unreadable;
+      blankTextures = textures.blank;
       // The assembled palette, not the geometry's own: an assignment can add
       // materials to it, and the mesh was put together against that one.
       installPalette(built.palette, mesh);
@@ -6356,7 +6633,7 @@
     dom.textureToggle.addEventListener('change',
       () => viewer.setShowTextures(dom.textureToggle.checked));
     dom.resetView.addEventListener('click', () => viewer.resetView());
-    dom.exportGltf.addEventListener('click', exportGltf);
+    bindExportMenu();
 
     bindMaterials();
 
@@ -6429,6 +6706,7 @@
       get viewer() { return viewer; },
       get missingTextures() { return missingTextures; },
       get unreadableTextures() { return unreadableTextures; },
+      get blankTextures() { return blankTextures; },
       get loadCount() { return loadCount; },
       get palette() { return currentPalette; },
       get parts() { return sceneParts.length; },

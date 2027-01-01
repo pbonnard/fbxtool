@@ -65,6 +65,9 @@ async function main() {
   }
   const browser = await launch(chromium);
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+  // No way to drive a native Save dialog from here; without it the page falls
+  // back to the download this waits for.
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`file://${PAGE}`);
@@ -116,8 +119,9 @@ async function main() {
     const out = await state(page);
     for (const format of ['glb', 'fbx']) {
       await page.selectOption('#export-format', format);
+      await page.click('#export-gltf');
       const [download] = await Promise.all([
-        page.waitForEvent('download', { timeout: 300000 }), page.click('#export-gltf')]);
+        page.waitForEvent('download', { timeout: 300000 }), page.click('#export-confirm')]);
       const saved = path.join(os.tmpdir(), `fbxtool-panels-${process.pid}.${format}`);
       await download.saveAs(saved);
       const other = await browser.newPage();

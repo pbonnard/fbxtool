@@ -656,11 +656,47 @@ static void d_update_vertex_to_corner_map(Draco *d, u32 vert) {
 
 /* --------------------------------------------------- edgebreaker connectivity */
 
+/* A topology split merges two vertices, and every face that named the one
+ * being swallowed has to be rewritten to name the one it is merged into
+ * instead -- everywhere `d_corner_to_verts` will go on to read it from
+ * `face_to_vertex`, which is `from`'s whole fan and nothing beyond it.
+ *
+ * A split happens once per handle the mesh's topology has, which does not
+ * grow with its size, but each one used to be paid for by scanning every
+ * face regardless -- correct, since it is checking exactly the condition
+ * that needs correcting, but a full pass over `face_count` for a mesh with
+ * close to a million faces, however few of its splits there actually are.
+ * Sketchfab's export of the Ferrari Luce has one mesh at that size and
+ * ended up spending 35 of its 36 second load in this one function.
+ *
+ * `vertex_corners[from]` is the fan's own known starting corner, kept
+ * accurate up to exactly this call by the same invariant
+ * `d_update_vertex_to_corner_map` relies on elsewhere in this file, so
+ * walking it directly reaches only the faces that could possibly say
+ * `from` -- the fan closes on a manifold interior vertex, swinging one way
+ * around; a boundary vertex's fan does not close, and the second walk the
+ * other way is what the first one's own corner did not reach going one
+ * way alone. */
 static void d_replace_verts(Draco *d, i32 from, i32 to) {
-    for (u32 i = 0; i < d->face_count; i++) {
-        if (d->face_to_vertex[0][i] == from) d->face_to_vertex[0][i] = to;
-        if (d->face_to_vertex[1][i] == from) d->face_to_vertex[1][i] = to;
-        if (d->face_to_vertex[2][i] == from) d->face_to_vertex[2][i] = to;
+    if (from < 0 || (u32)from >= d->num_verts) return;
+    i32 first_c = d->vertex_corners[from];
+    if (first_c < 0) return;          /* an isolated vertex fans nothing */
+    u32 fan_steps = 0;
+    i32 c = first_c;
+    do {
+        /* A swing around a vertex cannot visit more corners than the mesh
+         * has; a stream that walks further is looping. */
+        if (++fan_steps > d->num_corners + 1u) { d->error = D_ERR_CORRUPT; return; }
+        d->face_to_vertex[(u32)c % 3u][(u32)c / 3u] = to;
+        c = d_swing_left(d, D_MESH_TABLE, c);
+    } while (c >= 0 && c != first_c);
+    if (c == first_c) return;         /* closed: the one walk covered it all */
+    fan_steps = 0;
+    c = d_swing_right(d, D_MESH_TABLE, first_c);
+    while (c >= 0) {
+        if (++fan_steps > d->num_corners + 1u) { d->error = D_ERR_CORRUPT; return; }
+        d->face_to_vertex[(u32)c % 3u][(u32)c / 3u] = to;
+        c = d_swing_right(d, D_MESH_TABLE, c);
     }
 }
 

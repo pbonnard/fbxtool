@@ -26,7 +26,7 @@
          directory picker hands over everything under the folder at once. -->
     <input id="folder-input" type="file" webkitdirectory multiple hidden>
   </div>
-  <div class="files" role="group" aria-label="Export">
+  <div class="files export-wrap" role="group" aria-label="Export">
     <!-- Which spelling the export is written in. A .glb is one file and is
          what most things want; a .gltf beside a .bin is the same document
          with its JSON out where it can be read, the pair zipped so it still
@@ -38,6 +38,26 @@
       <option value="fbx">.fbx</option>
     </select>
     <button id="export-gltf" type="button" disabled>Export</button>
+    <!-- Asked again here rather than taken from the viewport, because a
+         file's own materials and the game's approximation of them are two
+         different statements and either can be what is actually wanted —
+         the view answers "what does this look like", the export answers
+         "what should the file say", and a viewport shaded for a look at
+         the car is not thereby a decision about what gets written. -->
+    <div id="export-menu" class="export-menu" role="dialog" aria-label="Export" hidden>
+      <label class="check" id="export-shaders-row" hidden>
+        <input id="export-shaders-toggle" type="checkbox">
+        The game's own materials</label>
+      <p class="export-menu-hint">Off writes the same reading the Materials tab edits —
+        closest to the file as it came in. On writes the game's own shading instead,
+        which is not always the same material.</p>
+      <p class="export-menu-hint export-menu-warnings-title">This export will not carry:</p>
+      <ul id="export-menu-warnings" class="export-menu-warnings"></ul>
+      <div class="export-menu-actions">
+        <button id="export-cancel" type="button">Cancel</button>
+        <button id="export-confirm" type="button" class="primary">Export anyway</button>
+      </div>
+    </div>
   </div>
 </header>
 
@@ -127,11 +147,11 @@
             type="checkbox"> Lights</label>
           <!-- The game's own material model, for a file that states one. Hidden
                for every file that does not, since there is nothing to switch to.
-               It settles the export as well as the view: a car written out while
-               it is on keeps what the game said, and written out while it is off
-               becomes the PBR approximation this tool derives. -->
+               A view only: what a file is exported as is asked again, separately,
+               when the Export button is — a viewport shaded one way is not a
+               reason the file that comes out has to be read that way too. -->
           <label class="check" id="shaders-label" hidden
-            title="Shade and export Assetto Corsa materials by the game's own shaders — off draws and writes the PBR approximation instead"><input
+            title="Shade Assetto Corsa materials by the game's own shaders in this viewport — off draws the PBR approximation instead"><input
             id="shaders-toggle" type="checkbox"> Shaders</label>
         </div>
         <div class="group" role="group" aria-label="Standing">

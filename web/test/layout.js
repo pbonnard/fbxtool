@@ -128,6 +128,19 @@ async function main() {
     }, SOMETIMES);
     found = await page.evaluate(faults);
     check('nor with skins, a clip, lamps and shaders as well', !found.length, found.join('; '));
+
+    await page.click('#export-gltf');
+    const menu = await page.evaluate(() => {
+      const box = document.getElementById('export-menu').getBoundingClientRect();
+      const go = document.getElementById('export-confirm').getBoundingClientRect();
+      const top = document.elementFromPoint(go.left + go.width / 2, go.top + go.height / 2);
+      return { inside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth
+        && box.bottom <= window.innerHeight, reached: top && top.id };
+    });
+    check('the export menu is all in the window, with its button to press',
+      menu.inside && menu.reached === 'export-confirm', JSON.stringify(menu));
+    await page.keyboard.press('Escape');
+    check('and goes away when it is not wanted', !await page.isVisible('#export-menu'));
     check('no errors on the page', !errors.length, errors.join('; '));
     await page.close();
   }

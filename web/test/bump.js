@@ -89,6 +89,11 @@ async function main() {
   const [heightModel, heightImage, normalModel, normalImage] = process.argv.slice(2);
   const browser = await launch(chromium);
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+  // The File System Access API's own Save dialog is native, and Playwright has
+  // no way to drive one — asked to behave the way a browser without the API
+  // already does, which falls through to the anchor download these tests wait
+  // for. `addInitScript` reapplies on every navigation this page makes.
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -131,10 +136,12 @@ async function main() {
   await page.reload();
   await page.waitForFunction(() => document.body.dataset.ready === 'true', { timeout: 20000 });
   await load(page, [heightModel, heightImage]);
-  const [download] = await Promise.all([
-    page.waitForEvent('download', { timeout: 180000 }),
-    page.click('#export-gltf'),
-  ]);
+  const downloadWait = page.waitForEvent('download', { timeout: 180000 });
+  await page.click('#export-gltf');
+  if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+    await page.click('#export-confirm');
+  }
+  const download = await downloadWait;
   const saved = path.join(path.dirname(await download.path()), 'bump.glb');
   await download.saveAs(saved);
   const { json, bin } = readGlb(new Uint8Array(fs.readFileSync(saved)));

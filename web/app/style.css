@@ -113,6 +113,47 @@ select {
   padding: 5px 8px;
 }
 
+/* ----------------------------------------------------------------- export */
+
+/* Where the Export button asks what to actually write, apart from whatever
+   the viewport is currently shaded for.
+
+   Positioned fixed, with its `top`/`left` set in script from the button's own
+   place each time it opens and kept inside the window, since the header wraps
+   on a narrow one and the button is then wherever that left it. */
+.export-menu {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: rgba(20, 23, 29, 0.97);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 50;
+}
+.export-menu .check { padding: 0; font-size: 12px; color: var(--text); }
+.export-menu-hint { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted); }
+/* What on and off mean, where there is an on and off. */
+#export-shaders-row[hidden] + .export-menu-hint { display: none; }
+.export-menu-warnings-title { color: var(--warn); font-weight: 600; }
+.export-menu-warnings {
+  margin: 0;
+  padding: 0 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--warn);
+}
+.export-menu-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.export-menu-actions button { font-size: 12px; padding: 5px 10px; }
+
 /* ----------------------------------------------------------------- layout */
 
 main {

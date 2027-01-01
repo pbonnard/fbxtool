@@ -43,7 +43,21 @@ const FbxViewer = (function () {
    * busiest of the 135 cars to hand states sixteen. */
   const MAX_LIGHTS = 24;
 
-  const PALETTE_ROWS = 12;
+  const PALETTE_ROWS = 13;
+
+  /* The square every picture used to be resampled into, whatever shape or size
+   * it was written at. Kept as the floor a layer is never taken below, so a
+   * car carrying a hundred of them is resident in exactly as much memory as it
+   * always was. See `_layerSize`. */
+  const BASELINE_EDGE = 1024;
+
+  /* And what a whole array of them is allowed to come to, in texels: 48
+   * million, which is 192 MB at four bytes each and around 256 MB once the mip
+   * chain is on top. It is what decides whether a set of pictures is small
+   * enough to be given more than the floor — seven 4096 sheets are not and come
+   * down to 2048, which is still four times the texels they used to reach the
+   * GPU with. */
+  const LAYER_BUDGET = 48 * 1024 * 1024;
 
   /* The line round the part picked with the mouse: how far out it reaches, in
    * pixels of the canvas as it is shown, and what colour it is. Orange, which
@@ -733,6 +747,19 @@ ${SHADOW_LOOKUP}
     return mat3(tangent * inversesqrt(longest), bitangent * inversesqrt(longest), n);
   }
 
+  /* A coordinate held to the picture, where the file says it does not repeat.
+   *
+   * The array every picture is a layer of has one sampler across all of them
+   * and it has to repeat, so a texture the file clamped is clamped here, on
+   * the coordinate. Half a texel inside the edge rather than exactly on it:
+   * the array still wraps underneath, and a coordinate landing on 1 would
+   * otherwise take half its colour off the far side of the picture.
+   */
+  vec2 heldToEdge(vec2 uv, vec2 held, vec2 size) {
+    vec2 inset = 0.5 / max(size, vec2(1.0));
+    return mix(uv, clamp(uv, inset, 1.0 - inset), held);
+  }
+
   /* Karis' analytic fit for the split-sum environment BRDF. */
   vec3 environmentBrdf(vec3 f0, float roughness, float nov) {
     const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
@@ -768,9 +795,16 @@ ${SHADOW_LOOKUP}
      * identity and reads exactly as it did.
      */
     vec2 uv = vUv;
+    /* And whether that coordinate is allowed off the picture, per axis.
+     *
+     * The maps a material binds are held to it where the file said so; the
+     * grain tiled over the surface is not, since that repeats by definition
+     * and reads a picture of its own. */
+    vec2 held = vec2(0.0);
     if (uPaletteSize > 0) {
       vec4 placed = texelFetch(uPalette, ivec2(slot, 11), 0);
       uv = vUv * placed.xy + placed.zw;
+      held = texelFetch(uPalette, ivec2(slot, 12), 0).gb;
     }
 
     /* What the surface is shaped like between its own vertices.
@@ -806,7 +840,8 @@ ${SHADOW_LOOKUP}
       vec3 tangentNormal = vec3(0.0, 0.0, 1.0);
       bool shaped = false;
       if (bumpLayer >= 0) {
-        vec3 uvw = vec3(uv * tiling.y, float(bumpLayer));
+        vec3 uvw = vec3(heldToEdge(uv * tiling.y, held,
+          vec2(textureSize(uBump, 0).xy)), float(bumpLayer));
         shaped = true;
         if (relief.b > 0.5) {
           tangentNormal = texture(uBump, uvw).xyz * 2.0 - 1.0;
@@ -858,6 +893,11 @@ ${SHADOW_LOOKUP}
     vec3 f0 = vec3(0.04);       // a plain dielectric, unless the file says more
     float roughness = 0.55;
     float opacity = 1.0;
+    /* And how much of the light the surface says it passes, kept apart from
+     * how much of the surface is there at all. Folded into the opacity above,
+     * which is where the two do have to be one number; wanted whole further
+     * down, where a colour that everything comes through is a filter. */
+    float passes = 0.0;
     int group = -1;
     // A clear coat: a sharp mirror laid over whatever the surface otherwise
     // is. Zero for everything that has none, which is most things.
@@ -885,6 +925,7 @@ ${SHADOW_LOOKUP}
       coatRoughness = clamp(over.g, 0.05, 1.0);
       alphaMode = int(over.b + 0.5);
       alphaCutoff = over.a;
+      passes = clamp(texelFetch(uPalette, ivec2(slot, 12), 0).r, 0.0, 1.0);
     }
     // How much of a colour a lamp lens is, which is how much of a filter it
     // is. Not the same as the tint flag below, which says whether a
@@ -962,7 +1003,8 @@ ${SHADOW_LOOKUP}
         // and viewers treat it — unless the material says the colour is a tint
         // to be multiplied through it, which is how a car's paint is stated.
         // The sampler is sRGB, so this is already linear.
-        vec4 painted = texture(uTextures, vec3(uv * tiling.x, float(layer)));
+        vec4 painted = texture(uTextures, vec3(heldToEdge(uv * tiling.x, held,
+          vec2(textureSize(uTextures, 0).xy)), float(layer)));
         albedo = tinted ? painted.rgb * albedo : painted.rgb;
         /* …and its fourth channel is how much of the surface is there, for a
          * material that said that is where its transparency lives.
@@ -1030,7 +1072,8 @@ ${SHADOW_LOOKUP}
       if (uUseTextures == 1 && finishLayer >= 0) {
         // glTF keeps roughness in green and metalness in blue, each of them
         // multiplying the factor stated beside it.
-        vec3 mr = texture(uFinish, vec3(uv, float(finishLayer))).rgb;
+        vec3 mr = texture(uFinish, vec3(heldToEdge(uv, held,
+          vec2(textureSize(uFinish, 0).xy)), float(finishLayer))).rgb;
         metalness = clamp(conductor * mr.b, 0.0, 1.0);
         roughness = clamp(roughness * mr.g, 0.05, 1.0);
       }
@@ -1104,7 +1147,30 @@ ${SHADOW_LOOKUP}
     float a = max(roughness * roughness, 1e-3);
 
     // Specular takes its energy from the surface, so diffuse gives some up.
-    vec3 diffuseColour = albedo * (1.0 - max(max(f0.r, f0.g), f0.b));
+    /* And crushed toward how little of its own colour a material states,
+     * where that colour is not a colour at all. A lens you can see a colour
+     * in is a lens you cannot see through, and how saturated it is says
+     * that: a tail lamp's saturated red is a filter and stays itself
+     * however little of the surface states it covers, the same red a
+     * BMW's rear glass states at a quarter alpha and is read at full
+     * strength here rather than crushed toward pink. A clear or a
+     * near-white surface has nothing of the kind to lose — its own colour
+     * was never the point — and is let crush toward its stated coverage
+     * instead, the way real glass does rather than a stained one: left at
+     * full strength regardless, a windscreen's near-white base comes back a
+     * wash of pale paint laid over whatever sits behind it, which, on top
+     * of this reader's own reflectance-boosted coverage, reads as a coat of
+     * frost rather than a sheet of glass. Squared rather than read as it
+     * stands, so only a colour worth calling one keeps its full strength —
+     * a windscreen's faint cast is not one. An opaque surface states an
+     * opacity of one and loses nothing here either way; the reflection
+     * below is left alone throughout, since what little of a windscreen
+     * there is still reflects the room at full strength. */
+    float value = max(max(albedo.r, albedo.g), albedo.b);
+    float chroma = value - min(min(albedo.r, albedo.g), albedo.b);
+    float saturation = chroma / max(value, 1e-4);
+    vec3 diffuseColour = albedo * (1.0 - max(max(f0.r, f0.g), f0.b))
+      * mix(opacity, 1.0, saturation * saturation);
 
     // One sun.
     vec3 l = SUN_DIR;
@@ -1157,7 +1223,8 @@ ${SHADOW_LOOKUP}
       vec4 finishRow = texelFetch(uPalette, ivec2(slot, 9), 0);
       int acMapsLayer = int(finishRow.b + 0.5) - 1;
       if (acMapsLayer >= 0) {
-        vec2 maps = texture(uAcMaps, vec3(uv, float(acMapsLayer))).rg;
+        vec2 maps = texture(uAcMaps, vec3(heldToEdge(uv, held,
+          vec2(textureSize(uAcMaps, 0).xy)), float(acMapsLayer))).rg;
         sunSpecular *= maps.r;
         /* The green multiplies the exponent the material states, and this
          * renderer works in a roughness. The two meet through the fourth root
@@ -1272,7 +1339,31 @@ ${SHADOW_LOOKUP}
      * stays as clear as it was. */
     float mirrored = clamp(dot(reflectance * under + coatReflectance,
                                vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    float coverage = clamp(opacity + (1.0 - opacity) * max(mirrored, lensFilter), 0.0, 1.0);
+    /* Squared rather than taken as it stands. Schlick's fifth power is
+     * already most of the way up by the moderate three-quarter angle a car is
+     * usually seen from — a side window's own reflectance reads past 0.3
+     * there, which read straight into coverage doubles a stated quarter
+     * alpha into something looking half-silvered rather than a shade darker.
+     * Squaring leaves the two ends where they were, nought and a mirror, and
+     * pulls down everything between them far more than it pulls down what
+     * was already close to a mirror — so a windscreen still goes opaque
+     * turning away from you, and a window looked at square-on does not. */
+    /* And a car's lighting config is not the only thing that states one. A
+     * Sketchfab export writes a tail lamp's lens as a material of its own —
+     * the Carrera GT's C1_Vidiro_Rojo is a saturated red under a quarter
+     * alpha and full transmission — and those two folded into how much it
+     * hides come to nought, so the lamp is drawn by what it reflects and its
+     * red never reaches the screen at all. Full transmission is the statement
+     * that everything comes through, and what comes through a red filter is
+     * red: a surface saying so is read as the lens it is, by the same measure
+     * the config's tint is read by and scaled by how much it says it passes.
+     *
+     * Which leaves everything that is not a lens where it was: a windscreen's
+     * grey and a black glass's faint cast carry no chroma of their own, a
+     * decal blended out of the alpha of its own picture states no transmission
+     * and never enters this, and a solid surface's coverage is one already. */
+    float coverage = clamp(opacity + (1.0 - opacity)
+      * max(mirrored * mirrored, max(lensFilter, chroma * passes)), 0.0, 1.0);
 
     /* What this surface gives off on its own, which nothing about the room
      * changes: a lit dial is as lit in shadow as in the sun, and that is the
@@ -1288,7 +1379,8 @@ ${SHADOW_LOOKUP}
       glow = max(given.rgb, vec3(0.0));
       int glowLayer = int(given.a + 0.5) - 1;
       if (uUseTextures == 1 && glowLayer >= 0 && glow != vec3(0.0)) {
-        glow *= texture(uGlow, vec3(uv, float(glowLayer))).rgb;
+        glow *= texture(uGlow, vec3(heldToEdge(uv, held,
+          vec2(textureSize(uGlow, 0).xy)), float(glowLayer))).rgb;
       }
     }
 
@@ -2021,12 +2113,19 @@ ${SHADOW_LOOKUP}
          * see through, not a sheet that is a quarter there — and they only
          * have to be one number here, where something is drawn. What it
          * reflects is added back at the bottom of the shader, so a sheet that
-         * hides nothing is still a sheet. */
+         * hides nothing is still a sheet.
+         *
+         * And what it lets through goes up whole beside the two folded
+         * together, because how much of the light a surface passes is also
+         * what says a colour of its own is a filter rather than a film — a
+         * tail lamp's lens states both, and folded alone it comes to nought
+         * and is drawn as nothing. */
         const through = typeof material.transmission === 'number'
           ? Math.min(1, Math.max(0, material.transmission)) : 0;
         const opacity = (typeof material.opacity === 'number'
           ? Math.min(1, Math.max(0, material.opacity)) : 1) * (1 - through);
         data[(width * 2 + i) * 4] = opacity;
+        data[(width * 12 + i) * 4] = through;
         // Which material this slot belongs to, for the highlight.
         data[(width * 2 + i) * 4 + 1] = Number.isInteger(material.group) ? material.group : -1;
         // The metallic-roughness map, the same way round as the diffuse one,
@@ -2179,6 +2278,17 @@ ${SHADOW_LOOKUP}
         data[(width * 11 + i) * 4 + 1] = uvScale && typeof uvScale[1] === 'number' ? uvScale[1] : 1;
         data[(width * 11 + i) * 4 + 2] = uvOffset && typeof uvOffset[0] === 'number' ? uvOffset[0] : 0;
         data[(width * 11 + i) * 4 + 3] = uvOffset && typeof uvOffset[1] === 'number' ? uvOffset[1] : 0;
+        /* And whether the picture repeats past its own edges on each axis, or
+         * is held to them. 33071 is glTF's CLAMP_TO_EDGE, which is also what
+         * an FBX means by a wrap mode of 1; anything else repeats.
+         *
+         * On row 12 beside how much light the surface passes because row 11 is
+         * full, and because the array these coordinates read from repeats
+         * whatever a material says — every layer of it shares one sampler, and
+         * a grain tiled sixty times across a seat is most of what it carries.
+         * So the mode is answered on the coordinate in the shader instead. */
+        data[(width * 12 + i) * 4 + 1] = material.wrapS === 33071 ? 1 : 0;
+        data[(width * 12 + i) * 4 + 2] = material.wrapT === 33071 ? 1 : 0;
         if (opacity < OPAQUE || mode === 1) {
           this.hasTransparency = true;
           this.transparentMaterials++;
@@ -2211,11 +2321,12 @@ ${SHADOW_LOOKUP}
     /**
      * Upload decoded images as a 2D array texture, one layer each.
      *
-     * Array layers must share dimensions, so every image is drawn into a
-     * common square first. That costs some fidelity on non-square textures but
-     * keeps the whole mesh to a single draw call.
+     * Array layers must share dimensions, so every image is resampled into one
+     * shape first — the widest and the tallest in the set, within a budget.
+     * See `_layerSize`. That costs some fidelity on a picture unlike the rest
+     * of them but keeps the whole mesh to a single draw call.
      */
-    async setTextures(images, edge = 1024) {
+    async setTextures(images, edge = null) {
       this.textureLayers = images.length;
       // sRGB storage: image files hold display-encoded colour, and shading has
       // to happen in linear light. The sampler undoes the encoding for free.
@@ -2229,7 +2340,7 @@ ${SHADOW_LOOKUP}
      * and its blue a metalness, both already linear. Decoding it as sRGB would
      * bend both curves, so it is stored as it was written.
      */
-    async setFinishTextures(images, edge = 1024) {
+    async setFinishTextures(images, edge = null) {
       this.finishLayers = images.length;
       return this._uploadArray(this.finishArray, images, this.gl.RGBA8, edge);
     }
@@ -2241,7 +2352,7 @@ ${SHADOW_LOOKUP}
      * picture, and decoding either as sRGB would bend what it says. Stored as
      * written, like the metallic-roughness maps beside them.
      */
-    async setBumpTextures(images, edge = 1024) {
+    async setBumpTextures(images, edge = null) {
       this.bumpLayers = images.length;
       return this._uploadArray(this.bumpArray, images, this.gl.RGBA8, edge);
     }
@@ -2250,7 +2361,7 @@ ${SHADOW_LOOKUP}
      * The grain a surface is tiled over with, which is a picture and not a
      * measurement — so sRGB, as the base colour is.
      */
-    async setDetailTextures(images, edge = 1024) {
+    async setDetailTextures(images, edge = null) {
       this.detailLayers = images.length;
       return this._uploadArray(this.detailArray, images, this.gl.SRGB8_ALPHA8, edge);
     }
@@ -2263,7 +2374,7 @@ ${SHADOW_LOOKUP}
      * glow map is a picture of a lit dial or a lit badge, drawn the way a
      * picture is drawn.
      */
-    async setGlowTextures(images, edge = 1024) {
+    async setGlowTextures(images, edge = null) {
       this.glowLayers = images.length;
       return this._uploadArray(this.glowArray, images, this.gl.SRGB8_ALPHA8, edge);
     }
@@ -2275,7 +2386,7 @@ ${SHADOW_LOOKUP}
      * rather than a picture of it, and decoded through a display curve every
      * one of them comes out wrong.
      */
-    async setNormalDetailTextures(images, edge = 1024) {
+    async setNormalDetailTextures(images, edge = null) {
       this.normalDetailLayers = images.length;
       return this._uploadArray(this.normalDetailArray, images, this.gl.RGBA8, edge);
     }
@@ -2293,18 +2404,63 @@ ${SHADOW_LOOKUP}
      * alpha carries nothing, being flat on 214 and sitting at exactly 1 or
      * exactly 0, which is what the two block formats give an unused channel.
      */
-    async setAcMapsTextures(images, edge = 1024) {
+    async setAcMapsTextures(images, edge = null) {
       this.acMapsLayers = images.length;
       return this._uploadArray(this.acMapsArray, images, this.gl.RGBA8, edge);
     }
 
-    async _uploadArray(target, images, internalFormat, edge = 1024) {
+    /**
+     * How big a layer of one of these arrays is.
+     *
+     * Every picture on a model is a layer of one array so the whole mesh is a
+     * single draw call, and the layers of an array all have to be the same
+     * size — so one size has to answer for a set of pictures that are not.
+     * Asking for a fixed square was wrong at both ends: a body atlas written
+     * at 4096 came back at a quarter of its width and a sixteenth of its
+     * texels, which is a number plate you cannot read and a sponsor's name
+     * that is a smear, and a 2048 by 512 strip was stretched to a square that
+     * cost four times what the picture holds.
+     *
+     * So each axis is taken from the widest and the tallest picture in the
+     * set, and the pair is halved until the whole array fits a budget. The
+     * floor is the 1024 square this used to ask for unconditionally: a car
+     * carrying a hundred pictures still gets exactly what it got before, and
+     * only a set small enough to afford it is given more.
+     */
+    _layerSize(images) {
+      const gl = this.gl;
+      const cap = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+      const upTo = (n) => Math.min(cap, 2 ** Math.ceil(Math.log2(Math.max(1, n))));
+      const widest = (most, image) => Math.max(most, image.width || 0);
+      const tallest = (most, image) => Math.max(most, image.height || 0);
+      let width = upTo(images.reduce(widest, 0));
+      let height = upTo(images.reduce(tallest, 0));
+      const floorWidth = Math.min(BASELINE_EDGE, width);
+      const floorHeight = Math.min(BASELINE_EDGE, height);
+      while (images.length * width * height > LAYER_BUDGET
+        && (width > floorWidth || height > floorHeight)) {
+        // The wider axis gives first, since that is where the waste is; a
+        // square picture gives on both at once rather than turning oblong.
+        if (width > height && width > floorWidth) width /= 2;
+        else if (height > width && height > floorHeight) height /= 2;
+        else {
+          if (width > floorWidth) width /= 2;
+          if (height > floorHeight) height /= 2;
+        }
+      }
+      return [width, height];
+    }
+
+    async _uploadArray(target, images, internalFormat, edge = null) {
       const gl = this.gl;
       if (!images.length) { this.dirty = true; return; }
 
-      const size = Math.min(edge, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      // A caller naming a size means it, and gets a square of it; everything
+      // else is measured off the pictures themselves.
+      const square = edge && Math.min(edge, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      const [width, height] = square ? [square, square] : this._layerSize(images);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, target);
-      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internalFormat, size, size, images.length,
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internalFormat, width, height, images.length,
         0, gl.RGBA, gl.UNSIGNED_BYTE, null);
 
       /* Resized by the decoder rather than drawn through a 2D canvas.
@@ -2327,8 +2483,8 @@ ${SHADOW_LOOKUP}
         // eslint-disable-next-line no-await-in-loop -- one square at a time,
         // rather than every texture of a car resident at once.
         const bitmap = await createImageBitmap(images[layer], {
-          resizeWidth: size,
-          resizeHeight: size,
+          resizeWidth: width,
+          resizeHeight: height,
           resizeQuality: 'high',
           premultiplyAlpha: 'none',
           /* FBX texture space has V running upwards; turn the picture over
@@ -2343,7 +2499,7 @@ ${SHADOW_LOOKUP}
         });
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, target);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1,
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, width, height, 1,
           gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
         bitmap.close();
       }

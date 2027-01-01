@@ -2381,6 +2381,70 @@ def test_a_texture_reaches_the_gpu_the_right_way_up_and_with_its_colour(built):
 
 @needs_clang
 @needs_node
+def test_a_picture_the_file_clamped_is_not_drawn_over_and_over(built):
+    """A texture states per binding whether it repeats past its own edges, and
+    a coordinate running outside 0 to 1 means two different things depending on
+    which answer it gets.
+
+    Plenty run outside. A 2006 Impreza WRC carries its sunstrip on UVs from
+    -0.36 to 1.36 across a picture the file clamped: drawn as clamped the word
+    sits once across the top of the windscreen with the edge colour either side
+    of it, and drawn as repeating it is three words, none of them where it
+    belongs.
+
+    It has to be answered in the shader rather than on a sampler. Every texture
+    on a model is a layer of one array so the mesh stays a single draw call,
+    and an array has one sampler across all of its layers — which must repeat,
+    since a grain tiled sixty times across a seat is most of what it carries.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "wrap.js")],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
+def test_a_picture_reaches_the_gpu_at_its_own_resolution(built):
+    """Every picture on a model is a layer of one array so the mesh stays a
+    single draw call, and the layers of an array all have to be one size. That
+    size used to be a 1024 square whatever the pictures were.
+
+    Which is wrong at both ends. A 2006 Impreza WRC carries its body on a 4096
+    sheet: squared down to 1024 it reached the GPU with a sixteenth of its
+    texels, and its number plate, its sponsor names and the small print along
+    its sills were all a smear. And a 2048 by 512 strip was stretched into a
+    square costing four times what the picture holds.
+
+    A model is a poor witness for it — a blurred atlas still draws a car, and
+    nothing fails or warns — so the size is asked for directly, and the array
+    read back through a framebuffer, where a width can be measured rather than
+    judged.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "texsize.js")],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_transparency_that_lives_in_a_texture_rather_than_in_a_factor(built, tmp_path):
     """A racing game's cars state no opacity factor at all: a windscreen keeps
     its 26% in the alpha channel of the picture it wears, a badge keeps its
@@ -2420,6 +2484,32 @@ def test_transparency_that_lives_in_a_texture_rather_than_in_a_factor(built, tmp
 
     result = _run(["node", str(WEB / "test" / "texalpha.js"), *files],
                   env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+def test_a_metallic_roughness_map_that_decoded_to_nothing_is_dropped(built):
+    """glTF's own default for an absent metalness is chosen for a surface
+    that never said, but a *bound* map is read straight — roughness out of
+    green, metalness out of blue — and a texel of zero states both as
+    literally as a texel that varies does. The 2005 Chrysler Crossfire
+    SRT6's own body wears a 2048-square metallic-roughness map that is
+    ``rgba(0, 0, 0, 0)`` corner to corner, a bake that never wrote rather
+    than a colour anyone painted, and trusted as stated it turns a paint the
+    file's own factors call 90% metal and 80% rough into a mirror-smooth
+    dielectric — black wherever the room around it is, whatever the
+    metalness says.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "finish-blank.js")],
+                  env=_node_env(), timeout=120)
     print(result.stdout)
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     assert "all checks passed" in result.stdout
@@ -3186,9 +3276,17 @@ def test_the_games_own_per_texel_finish(built, tmp_path):
         made[name] = path
 
     # And a shader that states its two scales apart, which nothing else does.
-    # A chequer rather than a flat grey, since tiling a flat colour changes
-    # nothing whatever the multiplier says.
-    chequer = fb.dds_bgra(4, 4, (bytes([40, 40, 40, 255]) + bytes([220, 220, 220, 255])) * 8)
+    #
+    # Every vertex of the cube carries the same coordinate, so what the
+    # multiplier moves is *where* on the picture the surface is read: 0.5
+    # untiled, and 0.5 times 8 — which wraps back to 0.0 — with it. The
+    # picture has to differ between those two places or the multiplier has
+    # nothing to show, which is why it is one dark column in four rather than
+    # a flat grey or the alternating texels that came before: those read the
+    # same at the middle and at the seam, and only told the two apart through
+    # how the picture happened to be resampled on the way to the GPU.
+    dark, bright = bytes([40, 40, 40, 255]), bytes([220, 220, 220, 255])
+    chequer = fb.dds_bgra(4, 4, (dark + bright * 3) * 4)
     tiled = tmp_path / "tiled.kn5"
     tiled.write_bytes(fb.build_kn5(
         6, textures=[("grey.dds", chequer)],
@@ -3789,6 +3887,42 @@ def test_what_a_sheet_of_glass_says_survives_being_written_again(built, tmp_path
     sheet = tmp_path / "glass.glb"
     sheet.write_bytes(fb.build_glb(glass=True))
     result = _run(["node", str(WEB / "test" / "glass.js"), str(sheet)],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}" + chr(10) + f"{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
+def test_a_lamps_lens_keeps_its_colour(built, tmp_path):
+    """The same two statements with a colour in them are a tail lamp.
+
+    A Sketchfab export writes one as a saturated red under a quarter alpha and
+    full transmission — the Carrera GT's ``C1_Vidiro_Rojo`` — and multiplied
+    into how much of what stands behind it the surface hides, those two come to
+    nought: the lens is drawn by what it reflects and its red never arrives, so
+    the car has clear rear lamps.  A colour everything comes through is a
+    filter, and a filter covers what is behind it.
+
+    The colourless sheet goes in beside it, because a rule reading the alpha
+    and the transmission together for every surface would frost a windscreen
+    over — only a colour of the surface's own makes it a filter.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    import fbxbuild as fb
+
+    lens = tmp_path / "lens.glb"
+    lens.write_bytes(fb.build_glb(lens=True))
+    sheet = tmp_path / "glass.glb"
+    sheet.write_bytes(fb.build_glb(glass=True))
+    result = _run(["node", str(WEB / "test" / "lens.js"), str(lens), str(sheet)],
                   env=_node_env(), timeout=300)
     print(result.stdout)
     assert result.returncode == 0, f"{result.stdout}" + chr(10) + f"{result.stderr}"

@@ -44,6 +44,11 @@ async function main() {
 
   const browser = await launch(chromium);
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  // The File System Access API's own Save dialog is native, and Playwright has
+  // no way to drive one — asked to behave the way a browser without the API
+  // already does, which falls through to the anchor download these tests wait
+  // for. `addInitScript` reapplies on every navigation this page makes.
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   const written = [];
@@ -64,8 +69,19 @@ async function main() {
   };
   await open(page, model);
 
+  /* Export asks, in a menu of its own, whenever there is a game's own reading
+   * to choose between — which a `.kn5` always has. Confirming with whatever
+   * the menu defaults to (the view) is a plain export in every way this file
+   * cares about. */
+  const exportNow = async (target) => {
+    await target.click('#export-gltf');
+    await target.waitForTimeout(50);
+    const open2 = await target.evaluate(() => !document.getElementById('export-menu').hidden);
+    if (open2) await target.click('#export-confirm');
+  };
+
   await page.selectOption('#export-format', 'glb');
-  await page.click('#export-gltf');
+  await exportNow(page);
   const until = Date.now() + 120000;
   while (!written.length && Date.now() < until) await page.waitForTimeout(150);
   if (!written.length) {
@@ -178,7 +194,7 @@ async function main() {
   for (const format of ['glb', 'fbx']) {
     written.length = 0;
     await page.selectOption('#export-format', format);
-    await page.click('#export-gltf');
+    await exportNow(page);
     const waited = Date.now() + 120000;
     while (!written.length && Date.now() < waited) await page.waitForTimeout(150);
     if (!written.length) {

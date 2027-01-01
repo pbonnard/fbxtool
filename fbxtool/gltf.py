@@ -301,7 +301,28 @@ def _placement(node: dict) -> tuple[list[float], list[float], list[float]]:
     if "matrix" in node:
         m = [float(v) for v in node["matrix"]]
         translation = [m[12], m[13], m[14]]
-        scale = [math.sqrt(sum(m[c * 4 + k] ** 2 for k in range(3))) for c in range(3)]
+        columns = [[m[c * 4 + k] for k in range(3)] for c in range(3)]
+        scale = [math.sqrt(sum(v * v for v in column)) or 1.0 for column in columns]
+        # A negative determinant is a mirror — a RenderDoc rip's usual way of
+        # reconciling the source game's handedness with glTF's — and no three
+        # Euler angles can stand for one: they only ever compose to a proper
+        # rotation, so read off this basis unmodified they come back some
+        # *other*, wrong rotation, one that does not reproduce the matrix at
+        # all rather than merely dropping the mirror. Kept as a negative scale
+        # on the first axis instead, with that column negated before the
+        # angles are read, so `_euler_from_matrix` is handed a proper rotation
+        # and gets back the turn the matrix actually makes. The same fix as
+        # `dae.py`'s `_decompose`, which a mirrored COLLADA node needed first.
+        basis = [[v / scale[i] for v in column] for i, column in enumerate(columns)]
+        determinant = (
+            basis[0][0] * (basis[1][1] * basis[2][2] - basis[1][2] * basis[2][1])
+            - basis[1][0] * (basis[0][1] * basis[2][2] - basis[0][2] * basis[2][1])
+            + basis[2][0] * (basis[0][1] * basis[1][2] - basis[0][2] * basis[1][1])
+        )
+        if determinant < 0:
+            scale[0] = -scale[0]
+            m = list(m)
+            m[0], m[1], m[2] = -m[0], -m[1], -m[2]
         return translation, list(_euler_from_matrix(m)), scale
 
     translation = [float(v) for v in node.get("translation", (0.0, 0.0, 0.0))]
@@ -384,6 +405,20 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
             base.append(1.0)
         metallic = float(pbr.get("metallicFactor", 1.0))
         roughness = float(pbr.get("roughnessFactor", 1.0))
+        # That default is the spec's own, but it is chosen for a surface that
+        # never said — and a blended one that states no metalness of its own
+        # either is far more often glass left at the default than a metal
+        # meant to be seen through.  A file that means the metal states one,
+        # or a texture; one that states neither is read toward the
+        # dielectric it more likely is, and it's worth a warning since the
+        # file itself doesn't record which one was meant.
+        if "metallicFactor" not in pbr and "metallicRoughnessTexture" not in pbr \
+                and material.get("alphaMode") == "BLEND":
+            metallic = 0.0
+            doc.warn(f"material {material.get('name') or index} is blended and states no "
+                     "metalness of its own — read as a dielectric rather than the spec's "
+                     "default metal, since a blended surface asking for neither a factor "
+                     "nor a texture is far more often glass")
         # A dielectric reflects 4% at normal incidence, which is an index of
         # refraction of 1.5.  KHR_materials_ior states another, and the same
         # formula turns it back into a reflectance.
@@ -427,7 +462,13 @@ def _materials(json_doc: dict, build: _Builder, buffers: Sequence[bytes | None],
         through = (extensions.get("KHR_materials_transmission") or {}).get("transmissionFactor")
         transmission = (min(max(float(through), 0.0), 1.0)
                         if isinstance(through, (int, float)) else 0.0)
-        opacity = base[3] if material.get("alphaMode") == "BLEND" else 1.0
+        # The factor itself, not what it does under whichever mode the file
+        # declared.  glTF has OPAQUE and MASK ignore it at render time, but
+        # ignoring it here as well would mean a file that states one and
+        # declares OPAQUE — the two disagreeing, which is the file's business
+        # and not this reader's to referee — reads back as though it never
+        # stated an alpha at all.
+        opacity = float(base[3])
 
         # What the surface gives off on its own, and how the file asked to be
         # blended.  Neither is edited anywhere; both are lost if not read.

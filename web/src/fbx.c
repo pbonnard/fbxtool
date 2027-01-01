@@ -1438,6 +1438,75 @@ FBX_EXPORT("fbx_build_mesh") u32 fbx_build_mesh(u32 params_off) {
     f32 lo[3] = {3.4e38f, 3.4e38f, 3.4e38f};
     f32 hi[3] = {-3.4e38f, -3.4e38f, -3.4e38f};
 
+    /* A mirror needs its winding reversed only if the source was itself
+     * wound to agree with its own stated normal — the ordinary case, and
+     * the one `flip_winding` was built for. Some files, RenderDoc rips
+     * especially, ship the opposite on the parts their exporter marked as
+     * mirrored: geometry already wound backwards, matching whatever
+     * left-handed convention the source engine used, so the node's own
+     * mirror is what puts it right and needs no further correction. The
+     * 2018 BMW M8 GTE's body is one — asking to flip a mesh already wound
+     * that way flips it a second time, and every triangle comes back
+     * reading its own normal from behind, which is what turned its
+     * clearcoat into a dark mirror over nothing.
+     *
+     * A sample of the mesh's own local winding against its own local
+     * normal, taken before any transform, tells the two apart: read the
+     * same way `attribute_slot` resolves it in the main pass below, over
+     * as many triangles as a mirrored part is ever likely to need before
+     * the vote is decided. Only run where there is a stated normal to
+     * check against and a flip was going to happen anyway — a mesh with
+     * none computes its normal from this same winding further down, which
+     * cannot disagree with itself, and one that was never going to flip
+     * has nothing this could change. */
+    u32 flip_winding = p->flip_winding;
+    if (normals && flip_winding) {
+        i32 votes = 0;
+        u32 sampled = 0;
+        u32 s_start = 0;
+        for (u32 i = 0; i <= idx_count && sampled < 64; i++) {
+            int last = (i == idx_count) ? 1 : (indices[i] < 0);
+            if (!last) continue;
+            u32 s_end = (i == idx_count) ? idx_count : i + 1;
+            u32 n = s_end - s_start;
+            for (u32 t = 1; t + 1 < n && sampled < 64; t++) {
+                u32 sc[3] = {s_start, s_start + t, s_start + t + 1};
+                f64 sp[3][3];
+                u32 scc[3];
+                int sok = 1;
+                for (int c = 0; c < 3; c++) {
+                    i32 raw = indices[sc[c]];
+                    u32 vi = (u32)(raw < 0 ? ~raw : raw);
+                    if (vi >= vertex_count) { sok = 0; break; }
+                    scc[c] = vi;
+                    sp[c][0] = positions[vi * 3 + 0];
+                    sp[c][1] = positions[vi * 3 + 1];
+                    sp[c][2] = positions[vi * 3 + 2];
+                }
+                if (!sok) continue;
+                f64 e1[3] = {sp[1][0] - sp[0][0], sp[1][1] - sp[0][1], sp[1][2] - sp[0][2]};
+                f64 e2[3] = {sp[2][0] - sp[0][0], sp[2][1] - sp[0][1], sp[2][2] - sp[0][2]};
+                f64 fN[3] = {
+                    e1[1] * e2[2] - e1[2] * e2[1],
+                    e1[2] * e2[0] - e1[0] * e2[2],
+                    e1[0] * e2[1] - e1[1] * e2[0],
+                };
+                u32 slot = attribute_slot(nrm_mapping, nrm_reference, normal_index,
+                                          nrm_index_count, sc[0], scc[0]);
+                if (slot == 0xffffffffu || slot * 3 + 2 >= nrm_count) continue;
+                f64 dot = fN[0] * normals[slot * 3 + 0] + fN[1] * normals[slot * 3 + 1]
+                        + fN[2] * normals[slot * 3 + 2];
+                if (dot > 0.0) votes++;
+                else if (dot < 0.0) votes--;
+                sampled++;
+            }
+            s_start = s_end;
+        }
+        /* A tie (no non-degenerate triangle answered) leaves the caller's
+         * own judgement alone rather than guessing from nothing. */
+        if (votes < 0) flip_winding = !flip_winding;
+    }
+
     u32 write = 0, poly = 0, start = 0, degenerate = 0;
 
     for (u32 i = 0; i <= idx_count; i++) {
@@ -1483,8 +1552,9 @@ FBX_EXPORT("fbx_build_mesh") u32 fbx_build_mesh(u32 params_off) {
             }
             if (!ok) { degenerate++; continue; }
 
-            /* A mirroring transform reverses which side a triangle faces. */
-            if (p->flip_winding) {
+            /* A mirroring transform reverses which side a triangle faces —
+             * unless the source was already wound to face it, see above. */
+            if (flip_winding) {
                 f32 swap;
                 for (int k = 0; k < 3; k++) {
                     swap = tri[1][k]; tri[1][k] = tri[2][k]; tri[2][k] = swap;

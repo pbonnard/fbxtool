@@ -103,6 +103,11 @@ async function main() {
 
   const browser = await launch(chromium);
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+  // The File System Access API's own Save dialog is native, and Playwright has
+  // no way to drive one — asked to behave the way a browser without the API
+  // already does, which falls through to the anchor download these tests wait
+  // for. `addInitScript` reapplies on every navigation this page makes.
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`file://${PAGE}`);
@@ -464,10 +469,15 @@ async function main() {
       }, name);
       const stood = await boxOf(held.name);
       const copy = path.join(os.tmpdir(), 'fbxtool-merged.glb');
-      const [download] = await Promise.all([
-        page.waitForEvent('download', { timeout: 180000 }),
-        page.click('#export-gltf'),
-      ]);
+      const downloaded = page.waitForEvent('download', { timeout: 180000 });
+      await page.click('#export-gltf');
+      // A car with a game's own material asks, in a menu, which reading to
+      // write; confirming whatever it defaults to (the view) is a plain
+      // export in every way this file cares about.
+      if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+        await page.click('#export-confirm');
+      }
+      const download = await downloaded;
       await download.saveAs(copy);
       await reload(page, copy);
       const round = await boxOf(held.name);

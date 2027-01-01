@@ -92,6 +92,11 @@ async function main() {
 
   const browser = await launch(chromium);
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // The File System Access API's own Save dialog is native, and Playwright has
+  // no way to drive one — asked to behave the way a browser without the API
+  // already does, which falls through to the anchor download these tests wait
+  // for. `addInitScript` reapplies on every navigation this page makes.
+  await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -477,10 +482,12 @@ ${path.basename(second)}`);
     window.fbxtool.editMaterial('New material', { colour: [0, 0.7, 0.1] });
     window.fbxtool.renameMaterial('New material', 'Grass');
   });
-  const [exported] = await Promise.all([
-    page.waitForEvent('download'),
-    page.click('#export-gltf'),
-  ]);
+  const exportedWait = page.waitForEvent('download');
+  await page.click('#export-gltf');
+  if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+    await page.click('#export-confirm');
+  }
+  const exported = await exportedWait;
   const exportedPath = path.join(path.dirname(await exported.path()), 'exported.glb');
   await exported.saveAs(exportedPath);
   await page.click('.tab[data-target="tab-materials"]');
@@ -682,10 +689,12 @@ ${path.basename(second)}`);
     check('the row still names the file, marked as left out',
       without.marked && without.named.length === 2, without.named.join(', '));
 
-    const [dropped] = await Promise.all([
-      page.waitForEvent('download', { timeout: 180000 }),
-      page.click('#export-gltf'),
-    ]);
+    const droppedWait = page.waitForEvent('download', { timeout: 180000 });
+    await page.click('#export-gltf');
+    if (!(await page.evaluate(() => document.getElementById('export-menu').hidden))) {
+      await page.click('#export-confirm');
+    }
+    const dropped = await droppedWait;
     const cut = path.join(path.dirname(await dropped.path()), 'without-finish.glb');
     await dropped.saveAs(cut);
     const written = readGlbJson(new Uint8Array(fs.readFileSync(cut)));

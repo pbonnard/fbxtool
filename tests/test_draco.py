@@ -21,12 +21,16 @@ from __future__ import annotations
 
 import ctypes
 import json
+import time
 from pathlib import Path
 
 import pytest
 
 DRACO = Path(__file__).resolve().parent.parent / "samples" / "draco"
-CASES = sorted(p.stem for p in DRACO.glob("*.drc"))
+#: `ferrari_luce_body` is a performance fixture, not a value one — 602,560
+#: points is not a reference file worth checking in value for value, and
+#: `test_a_topology_split_does_not_rescan_the_whole_mesh` is what reads it.
+CASES = sorted(p.stem for p in DRACO.glob("*.drc") if p.stem != "ferrari_luce_body")
 
 #: Matches the codes in draco.c.
 ERRORS = {
@@ -142,3 +146,35 @@ def test_a_truncated_block_is_refused(draco):
 
 def test_an_empty_block_is_refused(draco):
     assert "error" in decode(draco, b"")
+
+
+def test_a_topology_split_does_not_rescan_the_whole_mesh(draco):
+    """`d_replace_verts` used to walk every face in the mesh on every
+    topology split — correct, since a split can name any vertex, but
+    something a mesh with close to a million faces should not be paying
+    for however few of its splits there actually are, and Sketchfab's
+    export of the Ferrari Luce has one mesh at exactly that size. It cost
+    35 of the file's 36 second load, entirely inside this one function;
+    fixed, the same block decodes in about a fifth of a second.
+
+    Timed rather than counted, because the fixture is the point: real
+    data, not a shape built to be worst-case for one implementation.
+    Held to 5 seconds, an order of magnitude over what a fixed decoder
+    actually takes here and two orders under what the one being guarded
+    against did — generous against a slow CI machine, nowhere close
+    enough to pass by accident if the scan comes back.
+
+    `test_every_value_matches_dracos_own_decoder`'s cases already hold
+    this decoder to Draco's own, value for value, on meshes shaped to
+    exercise a topology split — a cube's, closed, is one — so this adds
+    the one property those are too small to ever measure: that a split
+    on a mesh this size does not cost the mesh.
+    """
+    blob = (DRACO / "ferrari_luce_body.drc").read_bytes()
+    started = time.perf_counter()
+    got = decode(draco, blob)
+    elapsed = time.perf_counter() - started
+    assert "error" not in got, got.get("error")
+    assert got["faces"] == 957388
+    assert got["points"] == 602560
+    assert elapsed < 5.0, f"took {elapsed:.1f}s — d_replace_verts may be rescanning again"
