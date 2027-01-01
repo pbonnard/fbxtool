@@ -19,6 +19,7 @@ const FbxGltf = require(path.join(APP, 'gltf.js'));
 const FbxGltfIn = require(path.join(APP, 'gltfin.js'));
 const FbxObjMerge = require(path.join(APP, 'objmerge.js'));
 const FbxEdits = require(path.join(APP, 'edits.js'));
+const FbxPanels = require(path.join(APP, 'panels.js'));
 const FbxReport = require(path.join(APP, 'report.js'));
 
 let failures = 0;
@@ -1537,6 +1538,107 @@ check('a split of a split still points at the original triangles',
   [...FbxEdits.through(shells[1], Int32Array.from([0]))].join(',') === '3');
 check('and every() names them all in order',
   [...FbxEdits.every(3)].join(',') === '0,1,2');
+
+console.log('\npanels: cutting along a shut line');
+/* Two flat panels side by side, 10 long and 4 wide each, with a groove between
+ * them one deep: down a wall, across the bottom and up the other. Every quad is
+ * joined to the next along a whole edge, so it is one loose piece, and only the
+ * folds say there are two panels in it. A badge floats over the second. */
+const strip = (() => {
+  const quads = [
+    [[0, 0, 0], [10, 0, 0], [10, 0, 4], [0, 0, 4]],
+    [[10, 0, 0], [10, -1, 0], [10, -1, 4], [10, 0, 4]],
+    [[10, -1, 0], [10.5, -1, 0], [10.5, -1, 4], [10, -1, 4]],
+    [[10.5, -1, 0], [10.5, 0, 0], [10.5, 0, 4], [10.5, -1, 4]],
+    [[10.5, 0, 0], [20, 0, 0], [20, 0, 4], [10.5, 0, 4]],
+    [[15, 0.1, 1], [15.2, 0.1, 1], [15.2, 0.1, 1.2], [15, 0.1, 1.2]],
+  ];
+  const corners = quads.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]);
+  return {
+    name: 'strip',
+    positions: Float32Array.from(corners.flat()),
+    normals: new Float32Array(corners.length * 3),
+    uvs: new Float32Array(0),
+    materials: new Float32Array(corners.length),
+    triangleCount: corners.length / 3,
+    min: [0, -1, 0],
+    max: [20, 0.1, 4],
+  };
+})();
+const stripFrame = FbxPanels.frameOf([strip]);
+const stripCut = FbxPanels.cut(strip, new Uint32Array(strip.triangleCount).fill(5), stripFrame,
+  { least: 10, weld: FbxEdits.weldCorners });
+check('a groove is one loose piece to the ordinary split',
+  FbxEdits.shells(strip)[0].length === 10);
+/* Each wall folds down from a panel, and the bottom of the groove is between
+ * them; all three show as much as the panels here, so each is a skin. */
+check('and comes apart at its folds', stripCut.length > 2, `${stripCut.length} skins`);
+const stripSeen = Uint32Array.from({ length: strip.triangleCount },
+  (_, face) => (face < 2 || face === 8 || face === 9 ? 50 : 0));
+const halves = FbxPanels.cut(strip, stripSeen, stripFrame,
+  { least: 10, weld: FbxEdits.weldCorners });
+check('where only the panels show, there are two', halves.length === 2);
+check('each wall of the groove going with the panel it folds down from',
+  halves.some(({ faces }) => [0, 1, 2, 3].every((face) => faces.includes(face)))
+  && halves.some(({ faces }) => [6, 7, 8, 9].every((face) => faces.includes(face))),
+  halves.map(({ faces }) => `[${[...faces].join(' ')}]`).join(' '));
+check('a loose badge with the panel it sits on',
+  halves.find(({ faces }) => faces.includes(8)).faces.includes(10));
+check('and every triangle in exactly one of them',
+  halves.flatMap(({ faces }) => [...faces]).sort((a, b) => a - b).join(',')
+    === [...FbxEdits.every(strip.triangleCount)].join(','));
+
+console.log('\npanels: which way a car stands');
+const block = (name, min, max) => ({
+  name, min, max, triangleCount: 0, positions: new Float32Array(0),
+});
+const carBlocks = (front) => [
+  block('body', [-1, 0, -2], [1, 1, 2]),
+  block('headlight_glass', [-1, 0, front * 1.8 - 0.1], [1, 1, front * 1.8 + 0.1]),
+];
+const ahead = FbxPanels.frameOf(carBlocks(1));
+check('the names of its parts say which end is the front',
+  ahead.length === 2 && ahead.front === 1 && ahead.why === 'names');
+// Y up and facing +Z, a driver has +X at their left hand.
+check('and the front and the up axis say which side is left', ahead.left === 1);
+check('turned round, both change ends', (() => {
+  const behind = FbxPanels.frameOf(carBlocks(-1));
+  return behind.front === -1 && behind.left === -1;
+})());
+check('mirrored, only the sides do', (() => {
+  const mirror = FbxPanels.frameOf(carBlocks(1), { mirrored: true });
+  return mirror.front === 1 && mirror.left === -1;
+})());
+check('a Z-up car facing +X has +Y at its left', (() => {
+  const upright = FbxPanels.frameOf([block('body', [-2, -1, 0], [2, 1, 1]),
+    block('front_bumper', [1.8, -1, 0], [2, 1, 1])], { up: 2 });
+  return upright.length === 0 && upright.front === 1 && upright.left === 1;
+})());
+check('and what the person looking said outranks the names',
+  FbxPanels.frameOf(carBlocks(1), { facing: [1, 0, -1] }).front === -1);
+
+console.log('\npanels: what each is called');
+// Boxes read off real cars: along from the tail, across from the left, up.
+const calledAs = (list) => FbxPanels.label(list.map(([along, across, high], at) => ({
+  skin: {
+    min: [2 - 4 * across[1] / 2 - 1, high[0], 4 * along[0] - 2],
+    max: [2 - 4 * across[0] / 2 - 1, high[1], 4 * along[1] - 2],
+    seen: 100 - at,
+    facing: [1, 1, 1],
+  },
+})), { ...ahead, min: [-1, 0, -2], max: [1, 1, 2] }).map(({ name }) => name).join(', ');
+check('a hood, a bumper under it, and a fender beside it',
+  calledAs([[[0.67, 0.97], [0.18, 0.82], [0.38, 0.65]], [[0.86, 1], [0.02, 0.98], [0, 0.37]],
+    [[0.61, 0.99], [0.02, 0.29], [0.01, 0.63]]]) === 'Hood, Front bumper, Left front fender');
+check('two doors a side where the front one stops at the middle',
+  calledAs([[[0.44, 0.69], [0.81, 0.98], [0.08, 0.95]], [[0.25, 0.47], [0.88, 0.99], [0.11, 0.69]]])
+    === 'Right front door, Right rear door');
+check('and one where it does not, with the quarter behind it',
+  calledAs([[[0.41, 0.67], [0.05, 0.12], [0.11, 0.63]], [[0.24, 0.43], [0.01, 0.22], [0.11, 0.88]]])
+    === 'Left door, Left rear quarter');
+check('two of the same are numbered',
+  calledAs([[[0.28, 0.5], [0.23, 0.77], [0.9, 1]], [[0.48, 0.53], [0.22, 0.78], [0.9, 0.96]]])
+    === 'Roof, Roof 2');
 
 console.log('\nedits: putting parts together');
 /* A second part to merge the first with: one triangle at z = 5, wearing slot 2,

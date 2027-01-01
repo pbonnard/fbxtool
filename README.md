@@ -273,6 +273,12 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
 - **Explode** slider, in the vertex shader, with the shadow pass and ground plane following.
 - **Click to select** a part by index buffer read-back; part name, triangle count, bounds and materials shown. Ctrl-click picks out more than one, and the line is drawn round the set (not shift — that pans the camera).
 - **Delete** (`Delete`) and **split** a part — `split` by connected geometry, `by material` by the file's own grouping. Held as a segment list, so edits are cheap and re-splittable.
+- **Split panels** — the car's bodywork cut into hood, doors, fenders, quarters, bumpers, sills, roof and deck, each named for where it sits. `split panels` in the toolbar finds the bodywork itself; `panels` (`P`) does it to the picked parts.
+  - The bodywork is the paint that covers most of what can be seen from outside, plus any other visible material named after paint or a panel. Glass hides nothing.
+  - Cut where the surface folds by more than 35°, which is what the edge of a modelled shut line does. Groove walls, folded lips and the inside of a door go with the panel they belong to; a loose piece under half the car's length is kept whole.
+  - The front is the end the model was turned to face, else the end its part names give away, else the lower one. Where nothing says, the status line does.
+  - **Each panel is exported as a node of its own**, under the node it was cut from. Pieces of an ordinary split still go out as one mesh.
+  - **Not cut**: shut lines that are only painted on the texture, and panels that are one sheet on the real car — a roof and its rear quarters usually stay together. Smoothing rounds the folds off, so cut with it turned down.
 - **Rename** a part by typing over its name in the readout. The new name is written on the node an export makes, which is what a car's config, the clips beside it and the game look a part up by; the pieces of a split share one node, so a piece renamed is renamed on screen and says so.
 - **Merge** (`J`) every picked part into one, across meshes the file never had together; `unmerge` puts them back under the names and materials they went in with. A merge is held in world space and placed by no node, so it is written at the root of an export and a clip beside the car no longer moves it.
 - **Smooth ×1 / ×2** — Catmull-Clark over polygons before triangulation, with open borders smoothed as curves, normals and UVs subdivided linearly. Automatic level held to a 384 MiB vertex-buffer budget, and said when held back.
@@ -400,7 +406,7 @@ of `FbxError`.
 - The Python side evaluates no geometry — no triangulation, transforms or bounding boxes; that happens in the web viewer.
 - Encrypted FBX files are reported, not decrypted.
 - The version table ends at 7700; newer stamps are described generically.
-- Deletes, splits, merges and renames last only for the session; assignments remember whole parts only, so a merge is not filed under any of the parts it was made of.
+- Deletes, splits (panels included), merges and renames last only for the session; assignments remember whole parts only, so a merge is not filed under any of the parts it was made of.
 
 ## Development
 
@@ -446,6 +452,7 @@ node web/test/acmaps.js <dark.kn5> <bright.kn5> <tiled.kn5>  # the per-texel fin
 node web/test/drop.js samples/pyramid.obj samples/pyramid.mtl samples/checker.png
 node web/test/fragments.js                           # a model split into many numbered .obj files
 node web/test/edits.js samples/Shelby.fbx            # deleting, splitting, merging, renaming
+node web/test/panels.js samples/Shelby.fbx           # cutting bodywork into panels, and exporting them
 ```
 
 `tests/fbxbuild.py` writes `.blend` and glTF fixtures, so those readers are

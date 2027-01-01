@@ -3647,6 +3647,30 @@ def test_parts_delete_and_split(built):
 
 @needs_clang
 @needs_node
+@pytest.mark.parametrize("car", ["Mercedes+Benz+GLS+580.fbx", "Shelby.fbx"])
+def test_bodywork_splits_into_panels(built, car):
+    """A car's paint cut into its panels, and each of them exported as a part.
+
+    The Mercedes is one mesh for the whole car, with every triangle in it twice;
+    the Shelby has both its doors in one part and nothing else to cut.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "panels.js"), str(ROOT / "samples" / car)],
+                  env=_node_env(), timeout=600)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+    assert "Left front door" in result.stdout or "Left door" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_ground_and_shadows(built):
     """The model stands on a floor and drops a shadow onto it."""
     try:

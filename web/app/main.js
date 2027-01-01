@@ -35,6 +35,8 @@
     partDetail: $('part-detail'),
     partSplit: $('part-split'),
     partSplitMaterial: $('part-split-material'),
+    partSplitPanels: $('part-split-panels'),
+    splitPanels: $('split-panels'),
     partMerge: $('part-merge'),
     partDelete: $('part-delete'),
     restoreAll: $('restore-all'),
@@ -1355,6 +1357,7 @@
     faces: segment.faces,
     material: segment.material,
     name: segment.name,
+    panel: segment.panel,
   }];
 
   /** Everything an edit can change, and everything undo has to put back. */
@@ -1818,6 +1821,8 @@
     // still points at the one mesh underneath.
     const made = groups.map((group) =>
       segmentFor(group.name, FbxEdits.apart(geometry, group.faces)));
+    // A piece of a panel is still a part in its own right, and goes out as one.
+    if (part.segment.panel) for (const segment of made) segment.panel = true;
     const next = [];
     for (const segment of currentSegments()) {
       if (segment === part.segment) next.push(...made);
@@ -1827,6 +1832,117 @@
       + `${by === 'material' ? 'materials' : 'pieces'}.`);
     // Leave the largest of them picked, so it is clear where the part went.
     setSelectedPart(partTable.findIndex((entry) => entry.segment === made[0]));
+  }
+
+  /**
+   * Which end of the car the person looking has said is the front.
+   *
+   * Only where they have said it: a model turned by hand until its nose shows
+   * has had its front pointed out, and one left as it opened has not. The view
+   * is from a corner, so it shows one end whichever axis the car is long on,
+   * and the answer is that end for each of them.
+   */
+  function facingByHand() {
+    if (!heading) return null;
+    const [x, z] = [[1, 1], [1, -1], [-1, -1], [-1, 1]][heading];
+    // A Z-up file is stood up by sending its Y away from the camera.
+    const shown = dom.upSelect.value === 'z' ? [x, -z, 0] : [x, 0, z];
+    return shown.map((sign, axis) => (flips[axis] ? -sign : sign));
+  }
+
+  /**
+   * Cut bodywork into its panels: the whole car's, or only the parts picked.
+   *
+   * For the whole car the bodywork is found rather than asked for — it is the
+   * paint that covers most of what can be seen — and panels already cut are
+   * left alone, so asking twice does nothing the second time.
+   *
+   * What comes out are parts like any other, to be renamed, repainted, merged
+   * or deleted. The one difference is the export: pieces of an ordinary split
+   * go out as one mesh under the node they came from, and a panel is given a
+   * node of its own, since a door that cannot be found is a door nobody can
+   * open.
+   */
+  async function splitPanels(indices = null) {
+    if (!builtPieces || !partTable.length) return;
+    const before = segments;
+    setStatus('Looking for the panels…');
+    await nextFrame();
+    // Another file or another edit may have arrived while the page was drawn.
+    if (!builtPieces || segments !== before) return;
+
+    const shown = partTable.map((part, index) => ({ part, index }))
+      .filter(({ part }) => part.segment && !part.hidden);
+    const gathered = shown.map(({ part }) => partGeometry(part.segment));
+    const pieces = gathered.map(({ piece }, at) => {
+      const { part } = shown[at];
+      const worn = part.segment.material;
+      return { ...(worn == null ? piece : FbxEdits.paint(piece, worn)), name: part.name };
+    });
+    const picked = indices ? shown.map((_, at) => at)
+      .filter((at) => indices.includes(shown[at].index)) : null;
+    if (picked && !picked.length) return;
+    const clear = (slot) => {
+      const entry = currentPalette[slot];
+      return !!entry && (entry.opacity < 0.95 || entry.transmission > 0.05
+        || /glass|window|windscreen|vitre|verre/i.test(entry.name || ''));
+    };
+    const found = FbxPanels.find(pieces, {
+      up: dom.upSelect.value === 'z' ? 2 : 1,
+      facing: facingByHand(),
+      mirrored: flips.filter(Boolean).length % 2 === 1,
+      clear,
+      nameOf: nameOfSlot,
+      only: picked,
+      skip: shown.map((_, at) => at).filter((at) => shown[at].part.segment.panel),
+      taken: partTable.map((part) => part.name),
+      edits: FbxEdits,
+    });
+
+    const smoothed = subdivisionLevel > 0
+      ? ' Smoothing rounds off the folds this cuts along — turn it down and try again.' : '';
+    if (!found.cuts.length) {
+      const what = picked
+        ? (picked.length === 1 ? `${shown[picked[0]].part.name} is` : 'Each part picked is')
+        : 'Every painted part is';
+      setStatus(`${what} one panel already, or its shut lines are drawn on rather `
+        + `than modelled — nothing to cut along.${smoothed}`, 'warn');
+      return;
+    }
+
+    const madeOf = new Map();
+    let count = 0;
+    for (const { which, panels, rest } of found.cuts) {
+      const { segment, name } = shown[which].part;
+      const cutOut = (called, faces) => {
+        const made = segmentFor(called, FbxEdits.apart(gathered[which], faces));
+        if (segment.material != null) made.material = segment.material;
+        return made;
+      };
+      const made = panels.map((panel) => {
+        const one = cutOut(panel.name, panel.faces);
+        one.panel = true;
+        return one;
+      });
+      count += made.length;
+      // What is left keeps the name and the node: it is the part, less its paint.
+      if (rest) {
+        const left = cutOut(segment.name || (segment.cuts ? name : null), rest);
+        if (segment.panel) left.panel = true;
+        made.push(left);
+      }
+      madeOf.set(segment, made);
+    }
+    setSelection([]);
+    applyEdit(currentSegments().flatMap((segment) => madeOf.get(segment) || [segment]),
+      `Cut ${found.cuts.length === 1 ? shown[found.cuts[0].which].part.name
+        : `${found.cuts.length} parts`} into ${count} panels.`
+      + (found.frame.why === 'guess' ? ' Nothing says which end is the front, so front and rear'
+        + ' may be swapped — undo, turn the model to face you, and cut again.' : '') + smoothed);
+    if (picked) {
+      const first = madeOf.get(shown[found.cuts[0].which].part.segment)[0];
+      setSelectedPart(partTable.findIndex((entry) => entry.segment === first));
+    }
   }
 
   /**
@@ -1886,8 +2002,11 @@
     if (!part || !part.segment || !part.segment.cuts) return;
     // Each cut kept the name it went by and what it was wearing, so what comes
     // out is what went in — not a numbered set of pieces.
-    const made = part.segment.cuts.map((cut) =>
-      newSegment(cut.source, cut.name, cut.faces, cut.material));
+    const made = part.segment.cuts.map((cut) => {
+      const segment = newSegment(cut.source, cut.name, cut.faces, cut.material);
+      if (cut.panel) segment.panel = true;
+      return segment;
+    });
     const next = [];
     for (const segment of currentSegments()) {
       if (segment === part.segment) next.push(...made);
@@ -1939,8 +2058,9 @@
      * out on, since the pieces go out as one mesh under the node they were cut
      * from. */
     const clash = wanted && partTable.some((entry, at) => at !== index && entry.name === wanted);
-    const shared = wanted && !was.cuts
-      && currentSegments().filter((one) => !one.cuts && one.source === was.source).length > 1;
+    const shared = wanted && !was.cuts && !was.panel
+      && currentSegments().filter((one) => (
+        !one.cuts && !one.panel && one.source === was.source)).length > 1;
     applyEdit(next, (wanted
       ? `${part.name} is now called ${wanted}.`
       : `${part.name} goes back to ${made.name || 'the name the file gave it'}.`)
@@ -2117,6 +2237,8 @@
     dom.partSplit.disabled = !splittable;
     dom.partSplitMaterial.disabled = !splittable
       || (part.materials || []).length < 2;
+    dom.partSplitPanels.disabled = !splittable;
+    dom.splitPanels.disabled = !builtPieces || !partTable.length;
     dom.partDelete.disabled = !part;
     dom.partMaterial.disabled = !splittable;
     /* One part at a time has a name; several picked have a count instead. A
@@ -3663,16 +3785,18 @@
      * it is, as a part. What is left of a part that was split before it was
      * merged is still its own, and still goes out under its own node. */
     const kept = new Map();
+    // The panels a part was cut into, which go out as parts of their own.
+    const panels = new Map();
     const merges = [];
     for (const segment of currentSegments()) {
       if (gone.has(segment)) continue;
       if (segment.cuts) { merges.push(segment); continue; }
-      const here = kept.get(segment.source) || [];
+      const into = segment.panel ? panels : kept;
+      const here = into.get(segment.source) || [];
       here.push(segment);
-      kept.set(segment.source, here);
+      into.set(segment.source, here);
     }
-    const facesOf = (index) => {
-      const here = kept.get(index);
+    const facesOf = (here) => {
       if (!here) return undefined;
       if (here.some((segment) => !segment.faces)) return null;
       /* Sized and filled rather than spread into. `push(...faces)` hands every
@@ -3697,8 +3821,7 @@
      * Which material each of a part's triangles was given by hand, in the
      * part's own numbering. -1 where the file's own material still stands.
      */
-    const assignedOf = (index, count) => {
-      const here = kept.get(index) || [];
+    const assignedOf = (here, count) => {
       if (!count || !here.some((segment) => segment.material != null)) return null;
       const slots = new Int32Array(count).fill(-1);
       for (const segment of here) {
@@ -3709,10 +3832,9 @@
       return slots;
     };
 
-    const meshFor = (part, index) => {
-      const faces = facesOf(index);
+    const meshFor = (part, index, here, name = null) => {
+      const faces = facesOf(here);
       if (faces === undefined) return -1;         // deleted
-      const here = kept.get(index) || [];
       const geometric = FbxTransform.geometricMatrix(part.properties);
       /* Keyed by what would actually be written: the geometry, the materials
        * the part wears, the geometric offset that gets baked in, and what any
@@ -3778,7 +3900,7 @@
         // it goes on the end of its palette and the triangles are pointed at
         // it. This happens before the slice, while the numbering is still the
         // part's own.
-        const assigned = matched ? assignedOf(index, written.triangleCount) : null;
+        const assigned = matched ? assignedOf(here, written.triangleCount) : null;
         if (assigned) {
           const local = new Map();
           for (let face = 0; face < written.triangleCount; face++) {
@@ -3803,7 +3925,7 @@
         if (written.triangleCount) {
           at = meshes.length;
           meshes.push({
-            name: part.geometry.displayName || part.model.displayName,
+            name: name || part.geometry.displayName || part.model.displayName,
             mesh: written,
             palette,
           });
@@ -3885,8 +4007,21 @@
     sceneParts.forEach((part, index) => {
       const node = nodes.get(part.key);
       if (!node) return;
-      const at = meshFor(part, index);
+      const at = meshFor(part, index, kept.get(index));
       if (at >= 0) node.mesh = at;
+      /* A panel hangs under the node its part was cut from, at no offset of its
+       * own: the mesh is in that node's space already, and whatever moves the
+       * node goes on moving every panel of it. */
+      for (const panel of panels.get(index) || []) {
+        const mesh = meshFor(part, index, [panel], panel.name);
+        if (mesh < 0) continue;
+        node.children.push({
+          name: panel.name || node.name,
+          matrix: FbxTransform.identity(),
+          mesh,
+          children: [],
+        });
+      }
       /* A part renamed here is renamed in what goes out — but only where the
        * node still stands for one part. The pieces of a split share the node
        * they were cut from and go out as one mesh under it, so there is one
@@ -6136,6 +6271,8 @@
     });
     dom.partSplit.addEventListener('click', () => splitPart(selectedPart, 'shells'));
     dom.partSplitMaterial.addEventListener('click', () => splitPart(selectedPart, 'material'));
+    dom.partSplitPanels.addEventListener('click', () => splitPanels(selectedParts.slice()));
+    dom.splitPanels.addEventListener('click', () => splitPanels());
     /* Taken when the field is finished with, not letter by letter: the scene
      * is rebuilt around the new name, and rebuilding it under a half-typed one
      * would take the field away mid-word. Escape puts back what was there. */
@@ -6175,6 +6312,7 @@
       } else if (key === 'j') mergeParts(selectedParts);
       else if (key === 's') splitPart(selectedPart, 'shells');
       else if (key === 'm') splitPart(selectedPart, 'material');
+      else if (key === 'p') splitPanels(selectedParts.slice());
     });
 
     dom.spinToggle.addEventListener('change', () => viewer.setAutoRotate(dom.spinToggle.checked));
@@ -6282,6 +6420,7 @@
       deleteParts,
       renamePart,
       splitPart,
+      splitPanels,
       mergeParts,
       unmergePart,
       assignMaterial,
