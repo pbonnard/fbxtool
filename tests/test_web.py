@@ -3952,6 +3952,38 @@ def test_a_lamps_lens_keeps_its_colour(built, tmp_path):
 
 @needs_clang
 @needs_node
+def test_a_clear_lens_is_drawn_by_what_it_bends(built, tmp_path):
+    """A headlight's glass has no colour, so nothing says it is there but its shape.
+
+    Full transmission under a white base hides nothing, and the few hundredths
+    it reflects were squared and then weighed by themselves: a Renault 5 drew
+    the same with its headlight glass as without it.  What makes a lens visible
+    is that its ribs throw the reflector behind them sideways, so the ribbed
+    one is asked to break up a straight edge and the plain one to leave it be —
+    a rule that bent every sheet would put ripples in a windscreen.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    import fbxbuild as fb
+
+    ribbed = tmp_path / "ribbed.glb"
+    ribbed.write_bytes(fb.build_ribbed_lens_glb())
+    plain = tmp_path / "plain.glb"
+    plain.write_bytes(fb.build_ribbed_lens_glb(ribs=False))
+    result = _run(["node", str(WEB / "test" / "ribs.js"), str(ribbed), str(plain)],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}" + chr(10) + f"{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_page_renders_in_a_browser(built):
     """Load the page in Chromium, feed it files, and confirm pixels were drawn."""
     try:

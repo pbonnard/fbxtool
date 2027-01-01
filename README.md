@@ -304,6 +304,7 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
 ### Shading
 
 - GGX specular over Lambert diffuse, one sun plus an analytic studio environment, drawn behind the model.
+- Clear lenses drawn by what they bend. Glass that passes light and carries a normal map — a headlight's ribs — shifts what stands behind it by how far the map turns the surface, with its reflection laid over as a layer of its own. A sheet with no map, which is every windscreen, is left alone, and a lens with a colour keeps its colour.
 - `Shininess` ↔ roughness as the fourth root of `2 / (exponent + 2)`, both directions.
 - Renderer-native parameters preferred over the Phong approximation, matched with the vendor prefix and separators removed: `base_color`/`baseColor`, `roughness`/`specularRoughness`, `metalness`/`metallic`, `opacity`/`transparency`.
 - Reflection **index of refraction** read where stated (`reflection_ior`, `fresnelIor`, `ReflectionIor`) and turned into `((n-1)/(n+1))²`; Phong specular colour otherwise capped at 0.16.
@@ -458,6 +459,7 @@ node web/test/shaders.js <dir> <chrome.kn5> <paint.kn5> <plain.fbx>  # the shade
 node web/test/acmaps.js <dark.kn5> <bright.kn5> <tiled.kn5>  # the per-texel finish
 node web/test/drop.js samples/pyramid.obj samples/pyramid.mtl samples/checker.png
 node web/test/wrap.js                                # a picture clamped rather than repeated
+node web/test/ribs.js ribbed.glb plain.glb           # a clear lens drawn by what it bends
 node web/test/texsize.js                             # what resolution a picture reaches the GPU at
 node web/test/fragments.js                           # a model split into many numbered .obj files
 node web/test/edits.js samples/Shelby.fbx            # deleting, splitting, merging, renaming

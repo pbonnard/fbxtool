@@ -653,6 +653,102 @@ def normal_map_png(size: int = 64) -> bytes:
     return png(size, size, bytes(out))
 
 
+def ribbed_normal_png(size: int = 504, ribs: int = 63) -> bytes:
+    """The normal map of a headlight's glass: upright ribs, side by side.
+
+    Each rib is a half-cylinder, so its slope runs from one way to the other
+    across it and nothing along it — what is seen through one is thrown
+    sideways by an amount that changes from edge to edge.  Narrow ones, as a
+    lamp's are: a rib wider than it throws only leans the edge behind it.  And
+    an odd number, so that one stands over the middle rather than two meeting
+    there, where what they do to an edge comes to nothing.
+    """
+    out = bytearray()
+    for _ in range(size):
+        for x in range(size):
+            across = ((x + 0.5) * ribs / size) % 1.0 * 2.0 - 1.0
+            lean = 0.6 * across
+            out += bytes((round(127.5 + 127.5 * lean), 128,
+                          round(127.5 + 127.5 * (1.0 - lean * lean) ** 0.5)))
+    return png(size, size, bytes(out))
+
+
+def build_ribbed_lens_glb(ribs: bool = True) -> bytes:
+    """A clear lens standing in front of a wall that is half dark, half light.
+
+    The glass is what a headlight's is: a white base, nothing held back, full
+    transmission and a clear coat.  The one straight edge behind it is there to
+    be bent, and ``ribs`` is whether the glass carries a shape to bend it with
+    — without one the same material is a plain sheet, which must leave that
+    edge where it stands.
+    """
+    corners = []
+    for x0, x1, z in ((-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-0.9, 0.9, 0.15)):
+        corners += [(x0, -1.0, z, 0.0, 0.0), (x1, -1.0, z, 1.0, 0.0),
+                    (x1, 1.0, z, 1.0, 1.0), (x0, 1.0, z, 0.0, 1.0)]
+    vertices = b"".join(struct.pack("<8f", x, y, z, 0.0, 0.0, 1.0, u, v)
+                        for x, y, z, u, v in corners)
+    indices = struct.pack("<6H", 0, 1, 2, 0, 2, 3)
+    image = ribbed_normal_png()
+    binary = vertices + indices + b"\x00" * (-len(indices) % 4)
+    picture = len(binary)
+    binary += image + b"\x00" * (-len(image) % 4)
+
+    def wall(name: str, shade: float) -> dict:
+        return {"name": name, "pbrMetallicRoughness": {
+            "baseColorFactor": [shade, shade, shade, 1.0],
+            "metallicFactor": 0.0, "roughnessFactor": 1.0}}
+
+    glass = {
+        "name": "headlight_glass",
+        "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                                 "metallicFactor": 0.0, "roughnessFactor": 0.05},
+        "extensions": {"KHR_materials_transmission": {"transmissionFactor": 1.0},
+                       "KHR_materials_clearcoat": {"clearcoatFactor": 1.0}},
+    }
+    if ribs:
+        glass["normalTexture"] = {"index": 0}
+    accessors = [{"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"}]
+    meshes, nodes = [], []
+    for quad, name in enumerate(("dark", "light", "lens")):
+        start = quad * 4 * 32
+        points = [corner[:3] for corner in corners[quad * 4:quad * 4 + 4]]
+        at = len(accessors)
+        accessors += [
+            {"bufferView": 0, "byteOffset": start, "componentType": 5126, "count": 4,
+             "type": "VEC3", "min": [min(p[k] for p in points) for k in range(3)],
+             "max": [max(p[k] for p in points) for k in range(3)]},
+            {"bufferView": 0, "byteOffset": start + 12, "componentType": 5126,
+             "count": 4, "type": "VEC3"},
+            {"bufferView": 0, "byteOffset": start + 24, "componentType": 5126,
+             "count": 4, "type": "VEC2"},
+        ]
+        meshes.append({"name": name, "primitives": [{
+            "attributes": {"POSITION": at, "NORMAL": at + 1, "TEXCOORD_0": at + 2},
+            "indices": 0, "material": quad}]})
+        nodes.append({"name": name, "mesh": quad})
+    document = {
+        "asset": {"version": "2.0", "generator": "fbxtool test fixture"},
+        "scene": 0, "scenes": [{"nodes": [0, 1, 2]}], "nodes": nodes, "meshes": meshes,
+        "materials": [wall("dark", 0.01), wall("light", 0.9), glass],
+        "textures": [{"source": 0}],
+        "images": [{"name": "ribs", "mimeType": "image/png", "bufferView": 2}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(vertices), "byteStride": 32},
+            {"buffer": 0, "byteOffset": len(vertices), "byteLength": len(indices)},
+            {"buffer": 0, "byteOffset": picture, "byteLength": len(image)},
+        ],
+        "accessors": accessors,
+        "extensionsUsed": ["KHR_materials_transmission", "KHR_materials_clearcoat"],
+    }
+    chunk = json.dumps(document).encode("utf-8")
+    chunk += b" " * (-len(chunk) % 4)
+    return (struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(chunk) + 8 + len(binary))
+            + struct.pack("<II", len(chunk), 0x4E4F534A) + chunk
+            + struct.pack("<II", len(binary), 0x004E4942) + binary)
+
+
 def _pack_bits(row: bytes) -> bytes:
     """One row as PackBits, the run-length coding a ``.psd`` stores rows in.
 
