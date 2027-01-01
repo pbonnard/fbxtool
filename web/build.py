@@ -52,6 +52,7 @@ SCRIPTS = [
     "fbxout.js",
     "edits.js",
     "panels.js",
+    "groups.js",
     "report.js",
     "viewer.js",
     "main.js",

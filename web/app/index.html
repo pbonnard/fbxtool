@@ -99,6 +99,10 @@
                bodywork itself. The same cut on one picked part is `panels`, below. -->
           <button id="split-panels" type="button" disabled
                   title="Cut the car's bodywork into its panels — hood, doors, fenders, bumpers — along the shut lines">Split panels</button>
+          <!-- The other way about: a wheel the file holds as two hundred
+               pieces, one part again at each corner. -->
+          <button id="group-parts" type="button" disabled
+                  title="Join pieces of one thing back together — parts alike in name, of the same material and side by side, such as the two hundred a wheel was broken into">Group parts</button>
         </div>
         <div class="group" role="group" aria-label="Camera">
           <label class="check"><input id="spin-toggle" type="checkbox"> Spin</label>
@@ -189,6 +193,8 @@
             title="Cut this part into one piece per material (M)">By material</button>
           <button id="part-split-panels" type="button"
             title="Cut the picked parts into body panels, along their shut lines (P)">Panels</button>
+          <button id="part-group" type="button"
+            title="Join this part with everything of the same material around it (G)">Group</button>
           <!-- Ctrl and a click picks out a second part; merge joins everything
                picked into one. Not shift: that is the camera's pan. -->
           <button id="part-merge" type="button" disabled

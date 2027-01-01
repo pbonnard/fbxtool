@@ -280,6 +280,10 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
   - The front is the end the model was turned to face, else the end its part names give away, else the lower one. Where nothing says, the status line does.
   - **Each panel is exported as a node of its own**, under the node it was cut from. Pieces of an ordinary split still go out as one mesh.
   - **Not cut**: shut lines that are only painted on the texture, and panels that are one sheet on the real car — a roof and its rear quarters usually stay together. Smoothing rounds the folds off, so cut with it turned down.
+- **Group parts** — puts back together what an exporter broke up: a wheel held as two hundred loose pieces becomes one part at each corner, named for where it is and what it is made of (`Left front wheel`). `Group parts` in the toolbar does the whole scene; `Group` (`G`) gathers what is round a picked part.
+  - Over the whole scene, parts go together when they wear the same material, lie side by side and have names that differ only by a number — so a damper and the arm beside it stay two parts though both are cast of one metal. Round a picked part, the names are not asked about.
+  - A group reaches over no more than 30% of the car's length, so bodywork that touches from end to end is left alone. A tire and a rim that share one material are one wheel.
+  - Each group is a merge: `Unmerge` takes one apart again, and one undo takes back them all.
 - **Rename** a part by typing over its name in the readout. The new name is written on the node an export makes, which is what a car's config, the clips beside it and the game look a part up by; the pieces of a split share one node, so a piece renamed is renamed on screen and says so.
 - **Merge** (`J`) every picked part into one, across meshes the file never had together; `Unmerge` puts them back under the names and materials they went in with. A merge is held in world space and placed by no node, so it is written at the root of an export and a clip beside the car no longer moves it.
 - **Smooth ×1 / ×2** — Catmull-Clark over polygons before triangulation, with open borders smoothed as curves, normals and UVs subdivided linearly. Automatic level held to a 384 MiB vertex-buffer budget, and said when held back.
@@ -436,6 +440,7 @@ node web/test/dump.js samples/cube_binary.fbx # the WASM reader's whole tree
 node web/test/browser.js samples/*.fbx        # the built page in Chromium
 node web/test/transparency.js glass.fbx       # reads pixels through glass
 node web/test/materials.js samples/scene_parts.fbx   # the material list
+node web/test/groups.js                              # loose pieces, one part again
 node web/test/layout.js samples/scene_parts.fbx      # the controls, at the sizes they are used
 node web/test/ground.js samples/scene_parts.fbx      # the floor and its shadow
 node web/test/gltf.js samples/cube_textured.fbx      # export, then validate it

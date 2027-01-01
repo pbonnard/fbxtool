@@ -37,6 +37,8 @@
     partSplitMaterial: $('part-split-material'),
     partSplitPanels: $('part-split-panels'),
     splitPanels: $('split-panels'),
+    groupParts: $('group-parts'),
+    partGroup: $('part-group'),
     partMerge: $('part-merge'),
     partDelete: $('part-delete'),
     viewToggle: $('view-toggle'),
@@ -2231,6 +2233,73 @@
       'Every part put back, as the file and its assignment have it.');
   }
 
+  /**
+   * Join up the pieces of things: all over the car, or round the parts given.
+   *
+   * Which go together is `FbxGroups`' to say, and joining them is a merge like
+   * one made by hand - the same segment, taken apart again by the same button
+   * - only made for every group at once, so that one undo takes back the lot.
+   */
+  function groupParts(indices = null) {
+    if (!builtPieces || !partTable.length) return;
+    const shown = partTable.map((part, index) => ({ part, index }))
+      .filter(({ part }) => part.segment && !part.hidden);
+    const pieces = shown.map(({ part }) => ({
+      ...partGeometry(part.segment).piece, name: part.name }));
+    const picked = indices ? shown.map((_, at) => at)
+      .filter((at) => indices.includes(shown[at].index)) : null;
+    if (picked && !picked.length) return;
+    const frame = FbxPanels.frameOf(pieces, {
+      up: dom.upSelect.value === 'z' ? 2 : 1,
+      facing: facingByHand(),
+      mirrored: flips.filter(Boolean).length % 2 === 1,
+    });
+    const found = FbxGroups.find(shown.map(({ part }, at) => ({
+      name: part.name,
+      materials: part.materials,
+      triangles: part.triangles,
+      min: pieces[at].min,
+      max: pieces[at].max,
+    })), {
+      frame,
+      within: FbxPanels.within,
+      only: picked,
+      // A panel was cut out on purpose, and a group already made is not half of
+      // another - unless it is the one that was picked.
+      skip: shown.map((_, at) => at).filter((at) => !(picked && picked.includes(at))
+        && (shown[at].part.segment.panel || (!picked && shown[at].part.segment.cuts))),
+      taken: partTable.map((part) => part.name),
+    });
+    if (!found.length) {
+      setStatus(picked
+        ? `Nothing beside ${picked.length === 1 ? shown[picked[0]].part.name : 'the picked parts'}`
+          + ' wears the same material, or what does runs on across the car — nothing to group.'
+        : 'No part here is in pieces that lie together and wear one material — nothing to group.'
+          + ' To gather what is round one part, pick it and press Group.', 'warn');
+      return;
+    }
+
+    const joined = new Map(); // the first of each group -> what stands in its place
+    const gone = new Set();
+    for (const { which, name } of found) {
+      const segmentsIn = which.map((at) => shown[at].part.segment);
+      joined.set(segmentsIn[0], mergedSegment(name, segmentsIn.flatMap(cutsOf)));
+      segmentsIn.forEach((segment) => gone.add(segment));
+    }
+    const first = joined.get(shown[found[0].which[0]].part.segment);
+    const next = currentSegments().flatMap((segment) => (
+      joined.has(segment) ? [joined.get(segment)] : (gone.has(segment) ? [] : [segment])));
+    const named = found.slice(0, 4).map(({ name }) => name).join(', ');
+    setSelection([]);
+    applyEdit(next, `Grouped ${gone.size.toLocaleString()} parts into ${found.length === 1 ? 'one' : found.length} — ${named}`
+      + (found.length > 4 ? ` and ${found.length - 4} more.` : '.')
+      + (frame.why === 'guess' ? ' Nothing says which end is the front, so front and rear'
+        + ' may be swapped — undo, turn the model to face you, and group again.' : '')
+      + (clipWorn ? ' A group is placed by no one node, so the clip that is on'
+        + ' no longer moves it.' : ''));
+    if (picked) setSelectedPart(partTable.findIndex((entry) => entry.segment === first));
+  }
+
   /** Offer the edit controls only where they mean something. */
   function updateEditControls() {
     const part = selectedPart >= 0 ? partTable[selectedPart] : null;
@@ -2258,6 +2327,8 @@
       || (part.materials || []).length < 2;
     dom.partSplitPanels.disabled = !splittable;
     dom.splitPanels.disabled = !builtPieces || !partTable.length;
+    dom.groupParts.disabled = !builtPieces || partTable.length < 2;
+    dom.partGroup.disabled = !splittable || partTable.length < 2;
     dom.partDelete.disabled = !part;
     dom.partMaterial.disabled = !splittable;
     /* One part at a time has a name; several picked have a count instead. A
@@ -6574,6 +6645,8 @@
     dom.partSplitMaterial.addEventListener('click', () => splitPart(selectedPart, 'material'));
     dom.partSplitPanels.addEventListener('click', () => splitPanels(selectedParts.slice()));
     dom.splitPanels.addEventListener('click', () => splitPanels());
+    dom.groupParts.addEventListener('click', () => groupParts());
+    dom.partGroup.addEventListener('click', () => groupParts(selectedParts.slice()));
     /* Taken when the field is finished with, not letter by letter: the scene
      * is rebuilt around the new name, and rebuilding it under a half-typed one
      * would take the field away mid-word. Escape puts back what was there. */
@@ -6619,6 +6692,7 @@
       else if (key === 's') splitPart(selectedPart, 'shells');
       else if (key === 'm') splitPart(selectedPart, 'material');
       else if (key === 'p') splitPanels(selectedParts.slice());
+      else if (key === 'g') groupParts(selectedParts.slice());
     });
 
     dom.spinToggle.addEventListener('change', () => viewer.setAutoRotate(dom.spinToggle.checked));
@@ -6741,6 +6815,7 @@
       renamePart,
       splitPart,
       splitPanels,
+      groupParts,
       mergeParts,
       unmergePart,
       assignMaterial,

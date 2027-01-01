@@ -359,10 +359,13 @@ option { background: var(--bg-panel); }
 }
 
 /* Tight enough that the row that is worked with stays one row. */
-@container stage (max-width: 820px) {
+@container stage (max-width: 940px) {
   .tools { gap: 8px; }
   .group select { max-width: 150px; }
   .slider input[type="range"] { width: 76px; }
+}
+
+@container stage (max-width: 820px) {
   /* What the part is, then what can be done to it: side by side there is no
      room left for its name. */
   .part-info { flex-wrap: wrap; gap: 4px 10px; }

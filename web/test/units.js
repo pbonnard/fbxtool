@@ -20,6 +20,7 @@ const FbxGltfIn = require(path.join(APP, 'gltfin.js'));
 const FbxObjMerge = require(path.join(APP, 'objmerge.js'));
 const FbxEdits = require(path.join(APP, 'edits.js'));
 const FbxPanels = require(path.join(APP, 'panels.js'));
+const FbxGroups = require(path.join(APP, 'groups.js'));
 const FbxReport = require(path.join(APP, 'report.js'));
 
 let failures = 0;
@@ -1619,6 +1620,54 @@ check('and are its front and its rear door',
 check('unless there is a whole door beside them that they are only scraps of',
   !FbxPanels.label(cabCut, cabFrame, [], [{ skin: { ...cabCut[0].skin, seen: 9999 } }])
     .some(({ name }) => /door/.test(name)));
+
+console.log('\ngroups: pieces of one thing, put back together');
+/* A car four long and two wide, its front at the top of z and its left at the
+ * top of x, with boxes where its parts are. */
+const groupFrame = { up: 1, length: 2, side: 0, front: 1, left: 1, min: [-1, 0, -2], max: [1, 1, 2] };
+const boxed = (name, material, [x, y, z], [w, h, l] = [0.1, 0.1, 0.1]) => ({
+  name, materials: [material], triangles: 10, min: [x, y, z], max: [x + w, y + h, z + l] });
+const shattered = (from, x, z, material = 'Car_2022Wheel1A_Material') => [0, 1, 2, 3, 4, 5].map((i) => (
+  boxed(`polySurface${from + i}_Wheel`, material, [x, 0.1 * Math.floor(i / 3), z + 0.1 * (i % 3)])));
+const grouped = (parts, more = {}) => FbxGroups.find(parts, {
+  frame: groupFrame, within: FbxPanels.within, taken: parts.map(({ name }) => name), ...more });
+const fourWheels = [...shattered(1, 0.85, 1.1), ...shattered(7, -0.95, 1.1),
+  ...shattered(13, 0.85, -1.4), ...shattered(19, -0.95, -1.4)];
+const wheelsFound = grouped(fourWheels);
+check('a wheel at each corner, each called for where it is',
+  wheelsFound.map(({ name }) => name).sort().join(', ')
+    === 'Left front wheel, Left rear wheel, Right front wheel, Right rear wheel',
+  wheelsFound.map(({ name, which }) => `${name} ${which.length}`).join(', '));
+check('with every piece in one of them, once',
+  wheelsFound.flatMap(({ which }) => which).sort((a, b) => a - b).join()
+    === fourWheels.map((_, i) => i).join());
+const arms = [boxed('Lower_Arm_FL/2', 'Rubber', [0.5, 0.2, 1]),
+  boxed('Coilover_FL/1', 'Rubber', [0.5, 0.3, 1])];
+check('two named things side by side stay two', grouped(arms).length === 0);
+check('unless one of them is picked, and asked about', (() => {
+  const [one, ...more] = grouped(arms, { only: [0] });
+  return one && one.which.join() === '0,1' && !more.length;
+})());
+const bodywork = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+  boxed(`Object_${i}`, 'Paint', [-0.9, 0.3, -2 + i * 0.5], [1.8, 0.5, 0.5])));
+check('bodywork that touches from end to end is not one part', grouped(bodywork).length === 0);
+check('nor is it when one panel of it is picked', grouped(bodywork, { only: [3] }).length === 0);
+check('the same pieces in two materials are two things',
+  grouped([...shattered(1, 0.85, 1.1, 'Tire'), ...shattered(7, 0.85, 1.1, 'Rim')])
+    .map(({ name }) => name).sort().join(', ') === 'Left front rim, Left front tire');
+check('but not where the second is only the .001 of the first',
+  grouped([...shattered(1, 0.85, 1.1, 'Tire'), ...shattered(7, 0.85, 1.1, 'Tire.001')]).length === 1);
+check('one part as long as the car does not hold the corners together',
+  grouped([...fourWheels, boxed('polySurface99_Wheel', 'Car_2022Wheel1A_Material',
+    [-1, 0, -2], [2, 0.1, 4])]).length === 4);
+check('a name already in the scene is not given twice',
+  grouped([...shattered(1, 0.85, 1.1), boxed('Left front wheel', 'Chrome', [0, 0.5, 0])])[0].name
+    === 'Left front wheel 2');
+check('a material with no telling word is called after itself, less the name of the car',
+  grouped([...shattered(1, 0.85, 1.1, 'Car_A110_2018Paint_Material')
+    .map((part) => ({ ...part, name: part.name.replace('_Wheel', '') })),
+    boxed('a', 'Car_A110_2018Glass_Material', [0, 0.5, 0]),
+    boxed('b', 'Car_A110_2018Trim_Material', [0, 0.5, 1])])[0].name === 'Left front paint');
 
 console.log('\npanels: which way a car stands');
 const block = (name, min, max) => ({
