@@ -327,7 +327,97 @@ const FbxEdits = (function () {
   }
 
 
-  return { shells, byMaterial, slice, join, gather, apart, paint, through, every, weldCorners };
+  /** The corners of the outline round a set of flat points, in order. */
+  function hull(points) {
+    const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const half = (list) => {
+      const out = [];
+      for (const p of list) {
+        while (out.length > 1) {
+          const [a, b] = out.slice(-2);
+          if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
+          out.pop();
+        }
+        out.push(p);
+      }
+      return out.slice(0, -1);
+    };
+    const round = [...half(sorted), ...half(sorted.reverse())];
+    return round.length ? round : sorted.slice(0, 1);
+  }
+
+  /** The middle of the smallest circle that holds every one of some points. */
+  function circleRound(points) {
+    const across = (a, b) => ({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2,
+      r: Math.hypot(a[0] - b[0], a[1] - b[1]) / 2 });
+    const through = (a, b, c) => {
+      const [bx, by, cx, cy] = [b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]];
+      const d = 2 * (bx * cy - by * cx);
+      if (!d) return null; // in a line, which two of them already settle
+      const x = (cy * (bx * bx + by * by) - by * (cx * cx + cy * cy)) / d;
+      const y = (bx * (cx * cx + cy * cy) - cx * (bx * bx + by * by)) / d;
+      return { x: a[0] + x, y: a[1] + y, r: Math.hypot(x, y) };
+    };
+    const outline = hull(points);
+    const out = (circle, p) => Math.hypot(p[0] - circle.x, p[1] - circle.y)
+      > circle.r * (1 + 1e-9) + 1e-12;
+    let circle = { x: outline[0][0], y: outline[0][1], r: 0 };
+    // Grown by whichever point is outside, which then has to be on the edge.
+    for (let i = 1; i < outline.length; i++) {
+      if (!out(circle, outline[i])) continue;
+      circle = { x: outline[i][0], y: outline[i][1], r: 0 };
+      for (let j = 0; j < i; j++) {
+        if (!out(circle, outline[j])) continue;
+        circle = across(outline[i], outline[j]);
+        for (let k = 0; k < j; k++) {
+          if (out(circle, outline[k])) {
+            circle = through(outline[i], outline[j], outline[k]) || circle;
+          }
+        }
+      }
+    }
+    return circle;
+  }
+
+  /**
+   * The point a piece turns about, if it turns: a wheel's axle.
+   *
+   * Not the middle of its box. A rim of five spokes reaches further up than it
+   * does down, and turned about the middle of that it wobbles; the circle it
+   * turns inside has the axle at its middle however many spokes there are, and
+   * a tire flattened where it stands does not move it. Looked at along the
+   * way the piece is thinnest, which for a wheel is along the axle.
+   */
+  function pivotOf(piece) {
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    const p = piece.positions;
+    for (let at = 0; at < p.length; at++) {
+      min[at % 3] = Math.min(min[at % 3], p[at]);
+      max[at % 3] = Math.max(max[at % 3], p[at]);
+    }
+    if (!p.length) return [0, 0, 0];
+    const size = [0, 1, 2].map((k) => max[k] - min[k]);
+    const axle = size.indexOf(Math.min(...size));
+    const [u, v] = [0, 1, 2].filter((k) => k !== axle);
+    const flat = [];
+    for (let at = 0; at < p.length; at += 3) flat.push([p[at + u], p[at + v]]);
+    const { x, y } = circleRound(flat);
+    const pivot = [0, 0, 0];
+    pivot[axle] = (min[axle] + max[axle]) / 2;
+    pivot[u] = x;
+    pivot[v] = y;
+    return pivot;
+  }
+
+  /** A piece's positions as they are from a point, rather than from nought. */
+  function about(positions, point) {
+    const out = new Float32Array(positions.length);
+    for (let at = 0; at < out.length; at++) out[at] = positions[at] - point[at % 3];
+    return out;
+  }
+
+  return { shells, byMaterial, slice, join, gather, pivotOf, about, apart, paint, through, every, weldCorners };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = FbxEdits;

@@ -1669,6 +1669,37 @@ check('a material with no telling word is called after itself, less the name of 
     boxed('a', 'Car_A110_2018Glass_Material', [0, 0.5, 0]),
     boxed('b', 'Car_A110_2018Trim_Material', [0, 0.5, 1])])[0].name === 'Left front paint');
 
+console.log('\nwhere a merged part turns');
+/* A rim of five spokes, seen along x: the one shape whose box is not centred on
+ * its axle. Standing at (2, 0.3, -1.3), a tenth wide and 0.3 across its points. */
+const spokes = (count, turn = 0) => {
+  const corners = [];
+  for (let i = 0; i < count; i++) {
+    const at = (angle, r, x) => [2 + x, 0.3 + r * Math.cos(angle), -1.3 + r * Math.sin(angle)];
+    const angle = turn + (i * 2 * Math.PI) / count;
+    corners.push(at(angle, 0.3, -0.05), at(angle + 0.1, 0.05, 0.05), at(angle - 0.1, 0.05, 0.05));
+  }
+  return { positions: Float32Array.from(corners.flat()), triangleCount: count };
+};
+const nearTo = (a, b, by = 1e-6) => a.every((value, k) => Math.abs(value - b[k]) < by);
+const star = FbxEdits.pivotOf(spokes(5));
+check('five spokes turn about their axle', nearTo(star, [2, 0.3, -1.3]), star.join(', '));
+check('whichever way they have stopped',
+  [0.2, 0.5, 1, 2].every((turn) => nearTo(FbxEdits.pivotOf(spokes(5, turn)), [2, 0.3, -1.3])));
+const starBox = spokes(5).positions.filter((_, i) => i % 3 === 1);
+check('which the middle of their box is not',
+  Math.abs((Math.min(...starBox) + Math.max(...starBox)) / 2 - 0.3) > 0.01);
+const flattened = spokes(40);
+flattened.positions = flattened.positions.map((v, i) => (i % 3 === 1 ? Math.max(v, 0.02) : v));
+check('a tire flattened where it stands keeps its axle',
+  nearTo(FbxEdits.pivotOf(flattened), [2, 0.3, -1.3], 1e-3), FbxEdits.pivotOf(flattened).join(', '));
+const shifted = FbxEdits.about(spokes(5).positions, star);
+check('and written from there it stands round nought',
+  nearTo(FbxEdits.pivotOf({ positions: shifted, triangleCount: 5 }), [0, 0, 0]));
+check('a single point is its own middle',
+  nearTo(FbxEdits.pivotOf({ positions: Float32Array.from([1, 2, 3, 1, 2, 3, 1, 2, 3]),
+    triangleCount: 1 }), [1, 2, 3]));
+
 console.log('\npanels: which way a car stands');
 const block = (name, min, max) => ({
   name, min, max, triangleCount: 0, positions: new Float32Array(0),

@@ -93,6 +93,9 @@ function nodesOf(file) {
   const json = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)));
   return json.nodes.filter((node) => node.mesh != null).map((node) => ({
     name: node.name,
+    stands: node.matrix ? node.matrix.slice(12, 15) : [0, 0, 0],
+    // What the mesh says of itself, which for a wheel is a wheel round nought.
+    spans: json.accessors[json.meshes[node.mesh].primitives[0].attributes.POSITION],
     triangles: json.meshes[node.mesh].primitives.reduce((sum, { indices, attributes }) => (
       sum + json.accessors[indices == null ? attributes.POSITION : indices].count / 3), 0),
   }));
@@ -161,6 +164,24 @@ async function main() {
       const wheels = after.parts.filter(({ name }) => / wheel$/.test(name));
       const kept = wheels.filter((wheel) => nodes.some((node) => node.name === wheel.name
         && node.triangles === wheel.triangles));
+      // Moved nowhere by it: read back, every one is where it was on screen.
+      const spanOf = (parts, called) => [0, 1, 2].flatMap((k) => {
+        const own = parts.filter(({ name }) => name === called);
+        return [Math.min(...own.map(({ min }) => min[k])), Math.max(...own.map(({ max }) => max[k]))];
+      });
+      const size = Math.max(...wheels[0].max.map((value, k) => value - wheels[0].min[k]));
+      const astray = format === 'glb' ? wheels.filter(({ name }) => {
+        const was = spanOf(after.parts, name);
+        const { stands } = nodes.find((node) => node.name === name);
+        return stands.some((value, k) => (
+          Math.abs(value - (was[k * 2] + was[k * 2 + 1]) / 2) > size * 0.03));
+      }) : wheels.filter(({ name }) => {
+        const [was, now] = [spanOf(after.parts, name), spanOf(read.parts, name)];
+        const scale = (now[1] - now[0]) / (was[1] - was[0]);
+        return was.some((value, i) => Math.abs(now[i] / scale - value) > size * 0.001);
+      });
+      check(format === 'glb' ? 'under a node that stands at the middle of it'
+        : 'and each is still where it stood', !astray.length, astray.map(({ name }) => name).join());
       check(`the .${format} holds each wheel as one part, and the whole car`,
         kept.length === wheels.length && read.triangles === after.triangles,
         `${kept.length} of ${wheels.length}, ${read.triangles} triangles in ${read.parts.length} parts`);

@@ -4087,14 +4087,18 @@
     };
 
     /**
-     * A merged part as one mesh, in world space.
+     * A merged part as one mesh, and the point its node stands at.
      *
      * Every other mesh here is rebuilt from the file's own record and written
      * in its node's local space, which is what lets four wheels cut from one
      * mesh share it. A merge has no such node — its triangles came from
      * several — so it is written as it is drawn instead: taken from the pieces
-     * already built, which are in world space, and hung at the root under an
-     * identity transform. That is the whole of what a merge costs an export.
+     * already built, which are in world space, and hung at the root.
+     *
+     * Under a node of its own that stands at the middle of it, with the mesh
+     * written from there. Nothing moves for that, and a wheel put together
+     * here can be turned by turning its node, which about the middle of the
+     * car would swing it off the axle.
      */
     const mergedMesh = (segment) => {
       const cut = [];
@@ -4107,7 +4111,7 @@
         if (worn != null && currentPalette[worn]) slice = FbxEdits.paint(slice, worn);
         cut.push(slice);
       }
-      if (!cut.length) return -1;
+      if (!cut.length) return null;
       const joined = cut.length === 1 ? cut[0] : FbxEdits.join(cut);
       /* The slots on those triangles are the scene's, and a mesh carries a
        * palette of its own. So what it actually uses is gathered, in the order
@@ -4127,19 +4131,20 @@
         materials[i] = local.get(slot);
       }
       const at = meshes.length;
+      const pivot = FbxEdits.pivotOf(joined);
       meshes.push({
         name: segment.name || 'merged',
         mesh: {
           triangleCount: joined.triangleCount,
           hasUv: joined.hasUv,
-          positions: joined.positions,
+          positions: FbxEdits.about(joined.positions, pivot),
           normals: joined.normals,
           uvs: joined.uvs,
           materials,
         },
         palette,
       });
-      return at;
+      return { at, pivot };
     };
 
     // A node for every model, whether or not it holds a mesh: a rig or a pivot
@@ -4199,16 +4204,17 @@
       node.children = node.children.filter(keep);
       return node.mesh !== null || node.children.length > 0;
     };
-    // The merges go on the end, one root node each. Their geometry is already
-    // where the file's own placement put it, so the node adds nothing.
+    // The merges go on the end, one root node each, standing where it turns.
     const joined = [];
     for (const segment of merges) {
-      const at = mergedMesh(segment);
-      if (at < 0) continue;
+      const made = mergedMesh(segment);
+      if (!made) continue;
+      const matrix = Array.from(FbxTransform.identity());
+      made.pivot.forEach((value, k) => { matrix[12 + k] = value; });
       joined.push({
         name: segment.name || 'merged',
-        matrix: FbxTransform.identity(),
-        mesh: at,
+        matrix,
+        mesh: made.at,
         children: [],
       });
     }
