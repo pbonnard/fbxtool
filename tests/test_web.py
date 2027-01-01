@@ -3671,6 +3671,30 @@ def test_bodywork_splits_into_panels(built, car):
 
 @needs_clang
 @needs_node
+def test_the_controls_stay_where_they_belong(built):
+    """The controls from a phone to a wide screen: nothing off the edge or over anything
+    else, and nothing shown that the file did not bring.
+
+    A class that set `display` outranked `hidden`, and every model offered
+    lamps and a clip it did not have.
+    """
+    try:
+        probe = _run(["node", "-e", "require('playwright')"], env=_node_env())
+        if probe.returncode != 0:
+            pytest.skip("playwright is not installed for node")
+    except OSError:  # pragma: no cover
+        pytest.skip("node is unavailable")
+
+    result = _run(["node", str(WEB / "test" / "layout.js"),
+                   str(ROOT / "samples" / "scene_parts.fbx")],
+                  env=_node_env(), timeout=300)
+    print(result.stdout)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "all checks passed" in result.stdout
+
+
+@needs_clang
+@needs_node
 def test_ground_and_shadows(built):
     """The model stands on a floor and drops a shadow onto it."""
     try:

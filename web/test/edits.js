@@ -50,7 +50,7 @@ const state = (page) => page.evaluate(() => {
     reported: report.includes('Edits'),
     marks: (report.match(/← (removed|edited)/g) || []).length,
     status: document.getElementById('status').textContent,
-    restoreOffered: !document.getElementById('restore-all').hidden,
+    restoreOffered: !document.getElementById('restore-all').disabled,
   };
 });
 
@@ -411,7 +411,7 @@ async function main() {
         window.fbxtool.partTable.findIndex((part) => part.name === name)), held.name);
       const label = await page.textContent('#part-split');
       check('the split button offers to undo the merge instead',
-        label.trim() === 'unmerge', label.trim());
+        label.trim() === 'Unmerge', label.trim());
       await page.click('#part-split');
       await page.waitForTimeout(200);
       const apart = await state(page);
@@ -661,7 +661,7 @@ async function main() {
         window.fbxtool.selectPart(0);
         window.fbxtool.deletePart(0);
       }
-      return !!window.fbxtool.edits && !document.getElementById('restore-all').hidden;
+      return !!window.fbxtool.edits && !document.getElementById('restore-all').disabled;
     });
     check('an edited scene offers to put itself back', offered);
     await page.click('#restore-all');

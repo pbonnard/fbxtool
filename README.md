@@ -161,7 +161,7 @@ everywhere.
 - Texture slots: `txDiffuse`, `txNormal`, `txGlow`, `txEmissive`, `txDetail`, `txNormalDetail` and `txMaps` mapped; everything else keeps the game's own name.
 - `txMaps` carried as `acMaps` — a slot of its own rather than as a metallic-roughness map, whose channels drive a Blinn-Phong highlight and which put in that slot gives every panel a metalness and a roughness nobody wrote. 201 of the 528 materials counted bind one.
 - On the shaders that model a car being crashed, `txNormal` is the dents rather than the panel's own relief, and is not drawn as relief.
-- **`shaders` switch** — one control settling both the view and the export, offered only for a file that states a game's material and on by default for one that does. On, the surface is what the game states: the whole of the light it takes as its albedo, the Fresnel it stated as its reflection, and no conductor anywhere. Off, it is the PBR approximation this tool derives. Remembered per file.
+- **`Shaders` switch** — one control settling both the view and the export, offered only for a file that states a game's material and on by default for one that does. On, the surface is what the game states: the whole of the light it takes as its albedo, the Fresnel it stated as its reflection, and no conductor anywhere. Off, it is the PBR approximation this tool derives. Remembered per file.
 - The switch turns off *this tool's inference* and nothing else: a paint, a colour set by hand and a finish the car's own config names all stand whichever way it is thrown. The glTF core stays inside what a stranger can render either way — a dielectric's reflectance is still held at 4% and an emissive past white still carries its strength in an extension — with the game's own numbers in `extras`, marked `shaderModel`.
 - **`txMaps` shaded per texel** with the switch on — its red channel weighs the highlight and its green multiplies the exponent, which is what keeps a badge, a shut line and a chrome strip from taking the same gloss as the panel around them. Its blue is deliberately not read: it is the red again (correlation 0.994, identical on 175 of 178) because the map is authored grey, and taken as glTF packs a metallic-roughness map it would make chrome of every panel wearing a bright mask.
 - What those channels are was settled by decoding them — `tools/maps_channels.js` over the 221 that could be read — rather than by what the name suggests. Red varies on 175 and sits at an arbitrary constant when it does not, which is a level; green is flat on 142 and 133 of those are flat at exactly 1, which is a multiplier's default; alpha is flat on 214 at exactly 1 or exactly 0, which is what the two block formats give a channel nobody wrote.
@@ -272,8 +272,8 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
 - **Turn** — a quarter turn of the camera about the up axis, remembered per file, never exported.
 - **Explode** slider, in the vertex shader, with the shadow pass and ground plane following.
 - **Click to select** a part by index buffer read-back; part name, triangle count, bounds and materials shown. Ctrl-click picks out more than one, and the line is drawn round the set (not shift — that pans the camera).
-- **Delete** (`Delete`) and **split** a part — `split` by connected geometry, `by material` by the file's own grouping. Held as a segment list, so edits are cheap and re-splittable.
-- **Split panels** — the car's bodywork cut into hood, doors, fenders, quarters, bumpers, sills, roof and deck, each named for where it sits. `split panels` in the toolbar finds the bodywork itself; `panels` (`P`) does it to the picked parts.
+- **Delete** (`Delete`) and **split** a part — `Split` by connected geometry, `By material` by the file's own grouping. Held as a segment list, so edits are cheap and re-splittable.
+- **Split panels** — the car's bodywork cut into hood, doors, fenders, quarters, bumpers, sills, roof and deck, each named for where it sits. `Split panels` in the toolbar finds the bodywork itself; `Panels` (`P`) does it to the picked parts.
   - The bodywork is the paint that covers most of what can be seen from outside, plus any other visible material named after paint or a panel. Glass hides nothing.
   - Cut where the surface folds by more than 35°, which is what the edge of a modelled shut line does. Groove walls, folded lips and the inside of a door go with the panel they belong to; a loose piece under half the car's length is kept whole.
   - A side too long to be one door is looked at again for a shallower gap, down to 12°, and parted only where that leaves doors standing end to end.
@@ -281,7 +281,7 @@ from `file://` with no server, no CDN and no network; nothing is uploaded.
   - **Each panel is exported as a node of its own**, under the node it was cut from. Pieces of an ordinary split still go out as one mesh.
   - **Not cut**: shut lines that are only painted on the texture, and panels that are one sheet on the real car — a roof and its rear quarters usually stay together. Smoothing rounds the folds off, so cut with it turned down.
 - **Rename** a part by typing over its name in the readout. The new name is written on the node an export makes, which is what a car's config, the clips beside it and the game look a part up by; the pieces of a split share one node, so a piece renamed is renamed on screen and says so.
-- **Merge** (`J`) every picked part into one, across meshes the file never had together; `unmerge` puts them back under the names and materials they went in with. A merge is held in world space and placed by no node, so it is written at the root of an export and a clip beside the car no longer moves it.
+- **Merge** (`J`) every picked part into one, across meshes the file never had together; `Unmerge` puts them back under the names and materials they went in with. A merge is held in world space and placed by no node, so it is written at the root of an export and a clip beside the car no longer moves it.
 - **Smooth ×1 / ×2** — Catmull-Clark over polygons before triangulation, with open borders smoothed as curves, normals and UVs subdivided linearly. Automatic level held to a 384 MiB vertex-buffer budget, and said when held back.
 - **Undo** and **Redo** (`Ctrl+Z` / `Ctrl+Y`) go five edits back and forward; **Restore all** puts the whole scene back from any distance.
 - **Ground** — a floor at the model's lowest point with a self-shadowing depth-map shadow; toggleable.
@@ -436,6 +436,7 @@ node web/test/dump.js samples/cube_binary.fbx # the WASM reader's whole tree
 node web/test/browser.js samples/*.fbx        # the built page in Chromium
 node web/test/transparency.js glass.fbx       # reads pixels through glass
 node web/test/materials.js samples/scene_parts.fbx   # the material list
+node web/test/layout.js samples/scene_parts.fbx      # the controls, at the sizes they are used
 node web/test/ground.js samples/scene_parts.fbx      # the floor and its shadow
 node web/test/gltf.js samples/cube_textured.fbx      # export, then validate it
 node web/test/subdivide.js model.fbx                 # smoothing through the module

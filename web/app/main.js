@@ -39,6 +39,8 @@
     splitPanels: $('split-panels'),
     partMerge: $('part-merge'),
     partDelete: $('part-delete'),
+    viewToggle: $('view-toggle'),
+    viewTools: $('view-tools'),
     undo: $('undo'),
     redo: $('redo'),
     restoreAll: $('restore-all'),
@@ -198,6 +200,7 @@
 
   function setStatus(text, kind = '') {
     dom.status.textContent = text || '';
+    dom.status.title = text || ''; // the header may not have room for all of it
     dom.status.className = `status ${kind}`;
   }
 
@@ -2236,7 +2239,7 @@
      * pieces of itself, and the button says which of the two it is about to
      * do — the edit is not the same one under a different name. */
     const joined = !!(part && part.segment && part.segment.cuts);
-    dom.partSplit.textContent = joined ? 'unmerge' : 'split';
+    dom.partSplit.textContent = joined ? 'Unmerge' : 'Split';
     dom.partSplit.title = joined
       ? 'Put this part back into the parts it was merged from (S)'
       : 'Cut this part into the loose pieces it is made of (S)';
@@ -2263,7 +2266,6 @@
     };
     steps(dom.undo, history.past, 'Undo', 'Ctrl+Z');
     steps(dom.redo, history.future, 'Redo', 'Ctrl+Y');
-    dom.restoreAll.hidden = !edited() && !history.past.length;
     dom.restoreAll.disabled = !edited();
   }
 
@@ -4315,7 +4317,15 @@
    * describes and the one a single-part edit acts on. An empty list is nothing
    * selected.
    */
+  /** Open or fold the row of view settings, which only a narrow stage folds. */
+  function unfoldView(open) {
+    dom.viewTools.classList.toggle('open', open);
+    dom.viewToggle.setAttribute('aria-expanded', String(open));
+  }
+
   function setSelection(indices) {
+    // What was picked is told where a narrow stage has the view's settings.
+    unfoldView(false);
     const seen = new Set();
     selectedParts = indices.filter((index) => {
       if (!Number.isInteger(index) || index < 0 || index >= partTable.length) return false;
@@ -5650,14 +5660,14 @@
   function stopClip() {
     if (clipPlaying) cancelAnimationFrame(clipPlaying);
     clipPlaying = 0;
-    dom.animPlay.textContent = 'play';
+    dom.animPlay.textContent = 'Play';
   }
 
   /** Sweep the position back and forth, which is what watching one is. */
   function playClip() {
     if (!clipWorn) return;
     stopClip();
-    dom.animPlay.textContent = 'stop';
+    dom.animPlay.textContent = 'Stop';
     let last = null;
     /* Back and forth rather than round and round: both ends of a clip are the
      * ends of something — shut and open, straight ahead and full lock — and a
@@ -6302,6 +6312,9 @@
     });
     dom.partMerge.addEventListener('click', () => mergeParts(selectedParts));
     dom.partDelete.addEventListener('click', () => deleteParts(selectedParts));
+    dom.viewToggle.addEventListener('click', () => {
+      unfoldView(!dom.viewTools.classList.contains('open'));
+    });
     dom.undo.addEventListener('click', undoEdit);
     dom.redo.addEventListener('click', redoEdit);
     dom.restoreAll.addEventListener('click', restoreAll);
@@ -6347,9 +6360,22 @@
 
     bindMaterials();
 
-    dom.tabs.forEach((tab) => {
+    dom.tabs.forEach((tab, at) => {
+      // One stop for the keyboard, and the arrows between them.
+      tab.addEventListener('keydown', (event) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const next = dom.tabs[(at + step + dom.tabs.length) % dom.tabs.length];
+        next.focus();
+        next.click();
+      });
       tab.addEventListener('click', () => {
-        dom.tabs.forEach((t) => t.classList.toggle('active', t === tab));
+        dom.tabs.forEach((t) => {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', String(t === tab));
+          t.tabIndex = t === tab ? 0 : -1;
+        });
         document.querySelectorAll('.tab-panel').forEach((p) => {
           p.classList.toggle('active', p.id === tab.dataset.target);
         });

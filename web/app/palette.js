@@ -492,7 +492,7 @@ const FbxPalette = (function () {
         + slider(group, 'opacity', set.opacity, 'Opacity')
         + mapsMarkup(group.entry, supplied)
         + '<div class="material-actions">'
-        + `<select data-key="${escape(group.origin)}" data-field="preset">`
+        + `<select data-key="${escape(group.origin)}" data-field="preset" aria-label="Preset">`
         + `<option value="">Preset…</option>${options}</select>`
         + `<button type="button" data-key="${escape(group.origin)}" data-action="reset">`
         + 'From file</button>'

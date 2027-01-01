@@ -5,13 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fbxtool — FBX inspector and viewer</title>
 <style>:root {
+  /* Said to the browser as well, which otherwise draws its own parts - scroll
+     bars, sliders, the ring round what has the keyboard - for a white page. */
+  color-scheme: dark;
+  accent-color: var(--accent);
   --bg: #0d0f13;
   --bg-panel: #14171d;
   --bg-raised: #1b1f27;
   --line: #262b35;
+  --line-strong: #38414f;
+  --over-model: rgba(20, 23, 29, 0.92); /* a panel with the model behind it */
   --text: #dfe3ea;
   --muted: #8d97a8;
   --accent: #6aa9ff;
+  --on-accent: #08101d;
   --warn: #e2b449;
   --error: #ef6b6b;
   --ok: #5fcf8e;
@@ -20,8 +27,20 @@
 
 * { box-sizing: border-box; }
 
+/* A class that says how a thing is laid out outranks the browser's own rule
+   for `hidden`, and shows lamps and clips on a model that has neither. */
+[hidden] { display: none !important; }
+
+::selection { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* Where the keyboard is, on everything that can have it. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Rows run to the edge of a list that scrolls, which would cut a ring off. */
+:is(summary, .tab):focus-visible { outline-offset: -2px; }
+
 html, body {
   height: 100%;
+  height: 100dvh; /* a phone's own bars come and go */
   margin: 0;
 }
 
@@ -47,24 +66,30 @@ body {
   flex: none;
 }
 
-.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.brand { display: flex; align-items: baseline; gap: 10px; flex: none; }
 .brand strong { font-size: 15px; letter-spacing: 0.01em; }
 .brand span { color: var(--muted); font-size: 13px; }
 
-.bar-right { display: flex; align-items: center; gap: 12px; }
+.files { display: flex; align-items: center; gap: 8px; flex: none; }
+.files select { align-self: stretch; }
 
+/* Takes the room the rest leave, and is what gives way when there is none. */
 .status {
+  flex: 1 1 0;
+  min-width: 12ch;
+  text-align: right;
   color: var(--muted);
   font-size: 12px;
   font-family: var(--mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 46vw;
 }
 .status.ok { color: var(--ok); }
 .status.warn { color: var(--warn); }
-.status.error { color: var(--error); }
+/* What went wrong is worth a second line, and a phone has no tooltip to put
+   the rest of it in. */
+.status.error { color: var(--error); white-space: normal; text-wrap: balance; overflow-wrap: anywhere; line-height: 1.4; }
 
 button {
   font: inherit;
@@ -75,20 +100,24 @@ button {
   padding: 6px 12px;
   cursor: pointer;
 }
-button:hover { border-color: #38414f; }
-button.primary { background: var(--accent); color: #08101d; border-color: transparent; font-weight: 600; }
-button.primary:hover { filter: brightness(1.08); }
+button, select { transition: background-color 0.12s, border-color 0.12s, color 0.12s; }
+/* Said weakly, so that a button which is more than a button has its own say. */
+button:where(:hover:not(:disabled)) { border-color: var(--line-strong); }
+button:where(:active:not(:disabled)) { background: var(--line); }
+:is(button, select):disabled { opacity: 0.4; cursor: default; }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, black); }
 
 select {
   font: inherit;
   font-size: 12px;
   color: var(--text);
-  background: rgba(20, 23, 29, 0.92);
+  background: var(--over-model);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 5px 8px;
 }
-select:disabled { opacity: 0.5; }
 
 /* ----------------------------------------------------------------- layout */
 
@@ -103,6 +132,7 @@ main {
 }
 
 .stage {
+  container: stage / inline-size;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -114,139 +144,142 @@ main {
 #viewport { display: block; width: 100%; height: 100%; touch-action: none; }
 .stage.no-webgl #viewport { display: none; }
 
+/* Lies over the model, so only the groups themselves take the mouse: a drag
+   begun between two of them still turns the car. Nothing can be tabbed to
+   before there is a model for it to act on. */
 .viewport-controls {
   position: absolute;
   top: 12px;
   left: 12px;
+  right: 12px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 8px;
-  align-items: center;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity 0.15s;
 }
-body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
+body.loaded .viewport-controls { opacity: 1; visibility: visible; }
+body.loaded .viewport-controls :is(.group, .view-toggle) { pointer-events: auto; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+
+/* One surface to a group rather than a box round every control: what belongs
+   together touches, and what does not has the model showing between it. */
+.group, .view-toggle {
+  background: var(--over-model);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  max-width: 100%;
+  font-size: 12px;
+}
+.group > *, .view-toggle, .part-actions > * { min-height: 28px; }
+.history { margin-left: auto; }
+
+:is(.group, .part-actions) :is(button, select), .view-toggle {
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 9px;
+  border-radius: 6px;
+}
+:is(.group, .part-actions) :is(button, select) { background: transparent; border-color: transparent; }
+:is(.group, .part-actions) select { padding: 0 4px; text-overflow: ellipsis; }
+/* The list that drops down is not over the model, and is not see-through. */
+option { background: var(--bg-panel); }
+:is(.group, .part-actions) :is(button, select):hover:not(:disabled) { background: var(--bg-raised); border-color: var(--line); }
+:is(.group, .part-actions) button:active:not(:disabled) { background: var(--line); }
 /* A list of parts is as wide as its longest name, which an exporter may have
    written as a sentence. Kept to a width the row can hold. */
-.viewport-controls select { max-width: 210px; }
-.viewport-controls button { font-size: 12px; padding: 5px 10px; background: rgba(20, 23, 29, 0.92); }
+.group select { max-width: 210px; }
 
-.check {
+.view-toggle { display: none; }
+.view-toggle[aria-expanded="true"] { background: var(--bg-raised); border-color: var(--line-strong); }
+
+.check, .slider, .flips {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
   color: var(--muted);
-  background: rgba(20, 23, 29, 0.92);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px 9px;
+  padding: 0 7px;
 }
-
-.slider {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--muted);
-  background: rgba(20, 23, 29, 0.92);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 4px 9px;
-}
+.check input { margin: 0; }
+.check:hover { color: var(--text); }
+.slider { gap: 7px; }
+.slider button { margin-left: -7px; height: 28px; }
 
 /* Mirroring the model, one axis at a time. Three buttons that stay pressed:
    what is flipped has to be readable at a glance, since a mirrored model is
    not always obviously mirrored. */
-.flips {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-  background: rgba(20, 23, 29, 0.92);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 3px 6px 3px 9px;
-}
+.flips { gap: 2px; padding-right: 0; }
+.flips button { font-family: var(--mono); height: 24px; min-width: 24px; padding: 0 7px; color: var(--muted); }
 
 /* The turn button sits beside the mirrors and reads as one of them, being the
    same kind of correction — but for the view rather than the model. */
-/* Kept together, so that a narrow window wraps the pair and not half of it. */
-.history { display: inline-flex; gap: 8px; }
-.history button:disabled, #split-panels:disabled { opacity: 0.4; cursor: default; }
-
-#turn-button {
-  font-size: 12px;
-  color: var(--muted);
-  background: rgba(20, 23, 29, 0.92);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 6px 10px;
-  line-height: 1;
-}
-#turn-button:hover { color: var(--text); }
-#turn-button[aria-pressed="true"] {
+#turn-button { color: var(--muted); }
+:is(.flips button, #turn-button):hover { color: var(--text); }
+.group :is(.flips button, #turn-button)[aria-pressed="true"] {
   background: var(--accent);
   border-color: transparent;
-  color: #08101d;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
-.flips button {
-  font-size: 12px;
-  font-family: var(--mono);
-  line-height: 1;
-  padding: 4px 7px;
-  border-radius: 4px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--muted);
-}
-.flips button:hover { color: var(--text); border-color: var(--line); }
-.flips button[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: transparent;
-  color: #08101d;
-  font-weight: 600;
-}
-
-.slider input[type="range"] {
-  width: 92px;
-  accent-color: var(--accent, #2f81f7);
-}
+.slider input[type="range"] { width: 92px; }
 
 .slider input[type="range"]:disabled { opacity: 0.4; }
 
-/* What the mouse picked out, said plainly under the model. */
-.part-info {
+/* A finger wants more than a mouse does. */
+@media (pointer: coarse) {
+  .group > *, .view-toggle, .slider button, .flips button, .part-actions > *, .part-name { min-height: 36px; }
+  .flips button { min-width: 36px; }
+  /* Together these are most of a phone: no air between the rows to spare. */
+  .tools, .viewport-controls { row-gap: 6px; }
+}
+
+/* Under the model: what was picked, and what the file holds. */
+.readouts {
   position: absolute;
   left: 12px;
-  bottom: 38px;
-  margin: 0;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  pointer-events: none;
+}
+.readouts > * { max-width: 100%; }
+.part-info { pointer-events: auto; }
+
+/* What the mouse picked out, said plainly under the model. */
+.part-info {
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: calc(100% - 24px);
-  font-family: var(--mono);
   font-size: 12px;
   color: var(--text);
-  background: rgba(13, 15, 19, 0.85);
-  border-left: 3px solid #2f9ef7;
-  padding: 5px 9px;
-  border-radius: 4px;
+  background: var(--over-model);
+  /* The one strip of the page that is about what is picked. */
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--line));
+  border-radius: 8px;
+  padding: 2px 2px 2px 6px;
 }
 
-/* The name gives way first: the buttons beside it must stay reachable
-   whatever an exporter called the part. */
+/* The name gives way before the buttons, which must stay reachable whatever an
+   exporter called the part, and after the numbers, which say less. */
 .part-name {
-  min-width: 0;
+  min-width: 8ch;
   flex: 0 1 auto;
-  width: 20ch;
-  overflow: hidden;
+  width: 24ch;
   text-overflow: ellipsis;
-  white-space: nowrap;
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text);
@@ -254,61 +287,33 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
      typing into, which is the same bargain the material list makes. */
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 3px;
-  padding: 1px 4px;
+  border-radius: 6px;
+  padding: 0 5px;
+  height: 24px;
 }
-
-.part-name:hover:not(:disabled) { border-color: #2c313b; }
-.part-name:focus { background: #1c2028; border-color: #3a4150; outline: none; }
+.part-name:hover:not(:disabled) { border-color: var(--line); }
+.part-name:focus { background: var(--bg-raised); border-color: var(--accent); outline: none; }
 .part-name:disabled { color: var(--muted); }
 
 /* Everything about the part that is not its name, and not editable. */
 .part-detail {
   min-width: 0;
+  flex: 0 6 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--mono);
+  color: var(--muted);
 }
 
-.part-actions {
-  display: flex;
-  flex: none;
-  gap: 4px;
-}
-
+/* The same buttons as the groups above the model, since they are the same kind
+   of thing: done to a part, where those are done to the car. */
+.part-actions { display: flex; flex: none; gap: 2px; margin-left: auto; }
 /* Material names are as long as the file made them; the list is not. */
-.part-actions select {
-  max-width: 170px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text);
-  background: #1c2028;
-  border: 1px solid #2c313b;
-  border-radius: 3px;
-  padding: 2px 4px;
-}
-
-.part-actions button {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text);
-  background: #1c2028;
-  border: 1px solid #2c313b;
-  border-radius: 3px;
-  padding: 2px 7px;
-  cursor: pointer;
-}
-
-.part-actions button:hover:not(:disabled) { background: #262b34; border-color: #3a4150; }
-.part-actions button:disabled { opacity: 0.4; cursor: default; }
-#part-delete:hover:not(:disabled) { background: #4a1f1f; border-color: #7d3030; }
-
-.part-info[hidden] { display: none; }
+.part-actions select { max-width: 170px; }
+#part-delete:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 24%, var(--bg-panel)); border-color: color-mix(in srgb, var(--error) 50%, var(--line)); }
 
 .mesh-info {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
   margin: 0;
   font-family: var(--mono);
   font-size: 12px;
@@ -318,6 +323,39 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
   border-radius: 6px;
 }
 
+/* Tight enough that the row that is worked with stays one row. */
+@container stage (max-width: 820px) {
+  .tools { gap: 8px; }
+  .group select { max-width: 150px; }
+  .slider input[type="range"] { width: 76px; }
+  /* What the part is, then what can be done to it: side by side there is no
+     room left for its name. */
+  .part-info { flex-wrap: wrap; gap: 4px 10px; }
+  .part-detail { flex: 1 1 0; min-width: 12ch; }
+  .part-actions { flex: 1 1 100%; flex-wrap: wrap; }
+}
+
+@container stage (max-width: 640px) {
+  .group select { max-width: 120px; }
+  .check { padding: 0 4px; }
+  .slider input[type="range"] { width: 60px; }
+}
+
+/* A phone, or a window most of which is the sidebar. How the model is drawn is
+   settled once, so that is the row that folds away. Comes after everything it
+   overrules, which a container query does not outrank by itself. */
+@container stage (max-width: 560px) {
+  .group:first-child { flex: 1 1 0; }
+  .view-tools .group:first-child { flex: 0 1 auto; }
+  .tools:first-child .group:first-child select { flex: 1 1 120px; min-width: 0; max-width: none; }
+  .view-toggle { display: inline-flex; align-items: center; min-height: 34px; }
+  .view-tools { display: none; }
+  .view-tools.open { display: flex; }
+  /* There is room for the one or the other. */
+  .viewport-controls:has(.view-tools.open) ~ .readouts { display: none; }
+  .part-info:not([hidden]) ~ .mesh-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
 /* ------------------------------------------------------------------- drop */
 
 .drop {
@@ -325,18 +363,22 @@ body.loaded .viewport-controls { opacity: 1; pointer-events: auto; }
   inset: 0;
   display: grid;
   place-items: center;
+  /* From the top once there is more of it than there is stage. */
+  align-items: safe center;
+  overflow-y: auto;
   padding: 24px;
   text-align: center;
   background: rgba(13, 15, 19, 0.86);
   transition: opacity 0.15s;
 }
-.drop[hidden] { display: none; }
 body.loaded .drop { opacity: 0; pointer-events: none; }
 .drop.active { background: rgba(26, 40, 64, 0.92); opacity: 1 !important; pointer-events: auto; }
 .drop-inner { max-width: 420px; }
 .drop h1 { font-size: 20px; margin: 0 0 10px; font-weight: 600; }
-.drop p { margin: 0; color: var(--muted); font-size: 13px; }
-.drop p.hint { margin-top: 10px; font-size: 12px; opacity: 0.75; }
+.drop p { margin: 0; color: var(--muted); font-size: 13px; text-wrap: balance; }
+.drop p.hint { margin-top: 10px; font-size: 12px; }
+/* Nothing to say about a model there is none of. */
+body:not(.loaded) .readouts { visibility: hidden; }
 
 /* ---------------------------------------------------------------- sidebar */
 
@@ -349,7 +391,8 @@ body.loaded .drop { opacity: 0; pointer-events: none; }
   border-left: 1px solid var(--line);
 }
 
-.tabs { display: flex; gap: 2px; padding: 8px 8px 0; flex: none; }
+/* A line under them, for what scrolls to go behind. */
+.tabs { display: flex; gap: 2px; padding: 8px 8px 0; flex: none; border-bottom: 1px solid var(--line); }
 .tab {
   background: none;
   border: none;
@@ -358,7 +401,9 @@ body.loaded .drop { opacity: 0; pointer-events: none; }
   color: var(--muted);
   padding: 7px 12px;
   font-size: 13px;
+  margin-bottom: -1px;
 }
+.tab:hover:not(.active) { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
 
 .tab-panel { display: none; flex: 1; min-height: 0; }
@@ -446,7 +491,14 @@ ul.record-tree .count { color: var(--muted); }
 @media (max-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
   .sidebar { border-left: none; border-top: 1px solid var(--line); }
-  .status { max-width: 30vw; }
+  .brand span { display: none; }
+}
+
+@media (max-width: 600px) {
+  .bar { flex-wrap: wrap; gap: 8px; }
+  .status { flex-basis: 50%; }
+  .files button { padding: 6px 9px; font-size: 13px; }
+  .files select { width: 72px; }
 }
 
 /* -------------------------------------------------------------- materials */
@@ -526,7 +578,7 @@ ul.record-tree .count { color: var(--muted); }
   color: var(--muted);
 }
 .material-field > span { width: 52px; flex: none; }
-.material-field input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.material-field input[type="range"] { flex: 1; min-width: 0; }
 .material-field input[type="color"] {
   width: 46px;
   height: 22px;
@@ -603,7 +655,7 @@ ul.record-tree .count { color: var(--muted); }
   gap: 2px;
   margin-top: 2px;
   padding-top: 6px;
-  border-top: 1px solid var(--line, #23303f);
+  border-top: 1px solid var(--line);
 }
 .material-maps-title {
   color: var(--muted);
@@ -633,6 +685,7 @@ ul.record-tree .count { color: var(--muted); }
 .material-map-drop {
   flex: none;
   margin-left: auto;
+  min-width: 24px;
   padding: 0 5px;
   border: 1px solid transparent;
   background: none;
@@ -643,7 +696,10 @@ ul.record-tree .count { color: var(--muted); }
   opacity: 0;
 }
 .material-map:hover .material-map-drop,
+.material-map-drop:focus-visible,
 .material-map.dropped .material-map-drop { opacity: 1; }
+/* Nothing hovers under a finger. */
+@media (hover: none) { .material-map-drop { opacity: 1; } }
 .material-map-drop:hover { color: var(--accent); border-color: var(--line); }
 .material-map.dropped .material-map-file {
   text-decoration: line-through;
@@ -663,8 +719,10 @@ ul.record-tree .count { color: var(--muted); }
     <strong>fbxtool</strong>
     <span>FBX format inspector &amp; viewer</span>
   </div>
-  <div class="bar-right">
-    <span id="status" class="status">Loading WebAssembly…</span>
+  <span id="status" class="status" role="status">Loading WebAssembly…</span>
+  <!-- A file comes in here and goes out here. Everything between the two is
+       done to the model, and sits over the model. -->
+  <div class="files">
     <button id="picker" type="button" class="primary">Open model</button>
     <button id="picker-folder" type="button" title="Open a model with the images beside it">
       Open folder</button>
@@ -675,130 +733,158 @@ ul.record-tree .count { color: var(--muted); }
          directory picker hands over everything under the folder at once. -->
     <input id="folder-input" type="file" webkitdirectory multiple hidden>
   </div>
+  <div class="files" role="group" aria-label="Export">
+    <!-- Which spelling the export is written in. A .glb is one file and is
+         what most things want; a .gltf beside a .bin is the same document
+         with its JSON out where it can be read, the pair zipped so it still
+         arrives as one download; an .fbx is what the rest of this tool
+         reads, written back out. -->
+    <select id="export-format" aria-label="Export format" title="What to export as">
+      <option value="glb">.glb</option>
+      <option value="gltf">.gltf + .bin (.zip)</option>
+      <option value="fbx">.fbx</option>
+    </select>
+    <button id="export-gltf" type="button" disabled>Export</button>
+  </div>
 </header>
 
 <main>
   <section id="stage" class="stage">
-    <canvas id="viewport"></canvas>
+    <canvas id="viewport" role="img" aria-label="The model"></canvas>
+    <!-- Two rows, and what tells them apart is how often they are reached for:
+         the first is what is done while working - picking what is shown, taking
+         it apart, getting the view back, undoing - and the second is how the
+         model is drawn and stood, which is settled once and left. -->
     <div class="viewport-controls">
-      <select id="geometry-select" title="Geometry to display" disabled></select>
-      <!-- A .kn5 holds the car unpainted: everything under skins/<name>/
-           beside it replaces a texture of the same name. Which skin it wears
-           is the folder's question, so it is asked here. -->
-      <select id="skin-select" title="Skin to wear" hidden></select>
-      <!-- And everything under animations/ beside it is one clip: a door, the
-           wipers, the steering. A clip has no duration - the game plays it by
-           how far the wheel is turned or the door is open - so what is offered
-           is a position through it rather than a time. -->
-      <select id="anim-select" title="Animation to play" hidden></select>
-      <label class="slider" id="anim-controls" hidden
-             title="How far through the clip, which is what the game drives from the wheel or the door">
-        <button id="anim-play" type="button" title="Sweep the position back and forth">play</button>
-        <input id="anim-slider" type="range" min="0" max="1000" value="0" step="1">
-      </label>
-      <select id="mode-select" title="Shading mode">
-        <option value="0">File colours</option>
-        <option value="1">Index colours</option>
-        <option value="2">Clay</option>
-        <option value="3">Normals</option>
-      </select>
-      <select id="env-select"
-              title="The lighting the model is shown in — the sky its reflections read, the sun that casts the ground shadow, and the backdrop">
-        <option value="studio">Studio</option>
-        <option value="garage">Garage</option>
-        <option value="day">Day</option>
-        <option value="dusk">Dusk</option>
-        <option value="night">Night</option>
-      </select>
-      <select id="subdiv-select"
-              title="Catmull-Clark subdivision — smooth a control mesh the way the modelling package would have">
-        <option value="0">No smoothing</option>
-        <option value="1">Smooth ×1</option>
-        <option value="2">Smooth ×2</option>
-      </select>
-      <select id="up-select" title="Which axis points up in the mesh data">
-        <option value="y">Y up</option>
-        <option value="z">Z up</option>
-      </select>
-      <span class="flips" title="Mirror the model on one of its own axes — the export is written mirrored too">
-        flip
-        <button id="flip-x" type="button" data-axis="0" aria-pressed="false">X</button>
-        <button id="flip-y" type="button" data-axis="1" aria-pressed="false">Y</button>
-        <button id="flip-z" type="button" data-axis="2" aria-pressed="false">Z</button>
-      </span>
-      <button id="turn-button" type="button"
-              title="Turn the model a quarter turn to face the other way — remembered for this file, and only a view">turn</button>
-      <label class="slider" title="Pull the parts away from each other">
-        explode
-        <input id="explode-slider" type="range" min="0" max="150" value="0" step="1" disabled>
-      </label>
-      <!-- The whole car at once, without picking anything: the page finds the
-           bodywork itself. The same cut on one picked part is `panels`, below. -->
-      <button id="split-panels" type="button" disabled
-              title="Cut the car's bodywork into its panels — hood, doors, fenders, bumpers — along the shut lines">split panels</button>
-      <label class="check"><input id="texture-toggle" type="checkbox" checked disabled>
-        textures</label>
-      <label class="check"><input id="ground-toggle" type="checkbox" checked>
-        ground</label>
-      <label class="check"><input id="spin-toggle" type="checkbox"> spin</label>
-      <!-- The car's own lamps, where it brought a lighting config saying what
-           they are. Hidden for everything that did not. -->
-      <label class="check" id="lights-label" hidden><input id="lights-toggle"
-        type="checkbox"> lights</label>
-      <!-- The game's own material model, for a file that states one. Hidden
-           for every file that does not, since there is nothing to switch to.
-           It settles the export as well as the view: a car written out while
-           it is on keeps what the game said, and written out while it is off
-           becomes the PBR approximation this tool derives. -->
-      <label class="check" id="shaders-label" hidden
-        title="Shade and export Assetto Corsa materials by the game's own shaders — off draws and writes the PBR approximation instead"><input
-        id="shaders-toggle" type="checkbox"> shaders</label>
-      <button id="reset-view" type="button">Reset view</button>
-      <!-- Which spelling the export is written in. A .glb is one file and is
-           what most things want; a .gltf beside a .bin is the same document
-           with its JSON out where it can be read, the pair zipped so it still
-           arrives as one download; an .fbx is what the rest of this tool
-           reads, written back out. -->
-      <select id="export-format" title="What to export as">
-        <option value="glb">.glb</option>
-        <option value="gltf">.gltf + .bin (.zip)</option>
-        <option value="fbx">.fbx</option>
-      </select>
-      <button id="export-gltf" type="button" disabled>Export</button>
-      <!-- Five steps back, and as many forward again. Past that is what
-           Restore all is for. -->
-      <span class="history">
-        <button id="undo" type="button" disabled title="Nothing to undo (Ctrl+Z)">Undo</button>
-        <button id="redo" type="button" disabled title="Nothing to redo (Ctrl+Y)">Redo</button>
-      </span>
-      <button id="restore-all" type="button"
-        title="Put every deleted part back and undo every split and merge" hidden disabled>Restore all</button>
+      <div class="tools">
+        <div class="group" role="group" aria-label="Shown">
+          <select id="geometry-select" aria-label="Geometry" title="Geometry to display" disabled></select>
+          <!-- A .kn5 holds the car unpainted: everything under skins/<name>/
+               beside it replaces a texture of the same name. Which skin it wears
+               is the folder's question, so it is asked here. -->
+          <select id="skin-select" aria-label="Skin" title="Skin to wear" hidden></select>
+          <!-- And everything under animations/ beside it is one clip: a door, the
+               wipers, the steering. A clip has no duration - the game plays it by
+               how far the wheel is turned or the door is open - so what is offered
+               is a position through it rather than a time. -->
+          <select id="anim-select" aria-label="Animation" title="Animation to play" hidden></select>
+          <label class="slider" id="anim-controls" hidden
+                 title="How far through the clip, which is what the game drives from the wheel or the door">
+            <button id="anim-play" type="button" title="Sweep the position back and forth">Play</button>
+            <input id="anim-slider" type="range" aria-label="Position in the clip" min="0" max="1000" value="0" step="1">
+          </label>
+        </div>
+        <!-- Only where the stage is too narrow to hold the second row open. -->
+        <button id="view-toggle" class="view-toggle" type="button"
+          aria-expanded="false" aria-controls="view-tools">View</button>
+        <div class="group" role="group" aria-label="Parts">
+          <label class="slider" title="Pull the parts away from each other">
+            Explode
+            <input id="explode-slider" type="range" min="0" max="150" value="0" step="1" disabled>
+          </label>
+          <!-- The whole car at once, without picking anything: the page finds the
+               bodywork itself. The same cut on one picked part is `panels`, below. -->
+          <button id="split-panels" type="button" disabled
+                  title="Cut the car's bodywork into its panels — hood, doors, fenders, bumpers — along the shut lines">Split panels</button>
+        </div>
+        <div class="group" role="group" aria-label="Camera">
+          <label class="check"><input id="spin-toggle" type="checkbox"> Spin</label>
+          <button id="reset-view" type="button">Reset view</button>
+        </div>
+        <!-- Five steps back, and as many forward again. Past that is what
+             Restore all is for. All three are always here, and dimmed when
+             there is nothing for them to do: a button that came with the first
+             edit would push the rest about under the mouse that made it. -->
+        <div class="group history" role="group" aria-label="History">
+          <button id="undo" type="button" disabled title="Nothing to undo (Ctrl+Z)">Undo</button>
+          <button id="redo" type="button" disabled title="Nothing to redo (Ctrl+Y)">Redo</button>
+          <button id="restore-all" type="button"
+            title="Put every deleted part back and undo every split and merge" disabled>Restore all</button>
+        </div>
+      </div>
+      <div id="view-tools" class="tools view-tools">
+        <div class="group" role="group" aria-label="Drawn as">
+          <select id="mode-select" aria-label="Shading" title="Shading mode">
+            <option value="0">File colours</option>
+            <option value="1">Index colours</option>
+            <option value="2">Clay</option>
+            <option value="3">Normals</option>
+          </select>
+          <select id="env-select" aria-label="Lighting"
+                  title="The lighting the model is shown in — the sky its reflections read, the sun that casts the ground shadow, and the backdrop">
+            <option value="studio">Studio</option>
+            <option value="garage">Garage</option>
+            <option value="day">Day</option>
+            <option value="dusk">Dusk</option>
+            <option value="night">Night</option>
+          </select>
+          <select id="subdiv-select" aria-label="Smoothing"
+                  title="Catmull-Clark subdivision — smooth a control mesh the way the modelling package would have">
+            <option value="0">No smoothing</option>
+            <option value="1">Smooth ×1</option>
+            <option value="2">Smooth ×2</option>
+          </select>
+          <label class="check"><input id="texture-toggle" type="checkbox" checked disabled>
+            Textures</label>
+          <label class="check"><input id="ground-toggle" type="checkbox" checked>
+            Ground</label>
+          <!-- The car's own lamps, where it brought a lighting config saying what
+               they are. Hidden for everything that did not. -->
+          <label class="check" id="lights-label" hidden><input id="lights-toggle"
+            type="checkbox"> Lights</label>
+          <!-- The game's own material model, for a file that states one. Hidden
+               for every file that does not, since there is nothing to switch to.
+               It settles the export as well as the view: a car written out while
+               it is on keeps what the game said, and written out while it is off
+               becomes the PBR approximation this tool derives. -->
+          <label class="check" id="shaders-label" hidden
+            title="Shade and export Assetto Corsa materials by the game's own shaders — off draws and writes the PBR approximation instead"><input
+            id="shaders-toggle" type="checkbox"> Shaders</label>
+        </div>
+        <div class="group" role="group" aria-label="Standing">
+          <select id="up-select" aria-label="Up axis" title="Which axis points up in the mesh data">
+            <option value="y">Y up</option>
+            <option value="z">Z up</option>
+          </select>
+          <span class="flips" role="group" aria-label="Flip" title="Mirror the model on one of its own axes — the export is written mirrored too">
+            Flip
+            <button id="flip-x" type="button" data-axis="0" aria-pressed="false" aria-label="Flip X">X</button>
+            <button id="flip-y" type="button" data-axis="1" aria-pressed="false" aria-label="Flip Y">Y</button>
+            <button id="flip-z" type="button" data-axis="2" aria-pressed="false" aria-label="Flip Z">Z</button>
+          </span>
+          <button id="turn-button" type="button"
+                  title="Turn the model a quarter turn to face the other way — remembered for this file, and only a view">Turn</button>
+        </div>
+      </div>
     </div>
-    <p id="mesh-info" class="mesh-info">no file loaded</p>
-    <div id="part-info" class="part-info" hidden>
-      <!-- The name is the field itself: a part is renamed by typing over what
-           it is called, the way a material is in the Materials tab. What is
-           typed is taken when the field is finished with, not letter by
-           letter. -->
-      <input id="part-name" class="part-name" type="text" spellcheck="false"
-        autocomplete="off" data-field="name"
-        title="What this part is called — Enter to keep it, Escape to leave it">
-      <span id="part-detail" class="part-detail"></span>
-      <span class="part-actions">
-        <select id="part-material" title="The material this part wears"></select>
-        <button id="part-split" type="button"
-          title="Cut this part into the loose pieces it is made of (S)">split</button>
-        <button id="part-split-material" type="button"
-          title="Cut this part into one piece per material (M)">by material</button>
-        <button id="part-split-panels" type="button"
-          title="Cut the picked parts into body panels, along their shut lines (P)">panels</button>
-        <!-- Ctrl and a click picks out a second part; merge joins everything
-             picked into one. Not shift: that is the camera's pan. -->
-        <button id="part-merge" type="button" disabled
-          title="Join several parts into one — ctrl-click another part to pick it too (J)">merge</button>
-        <button id="part-delete" type="button"
-          title="Take the picked parts out of the scene (Delete)">delete</button>
-      </span>
+    <!-- One under the other, so that neither covers the other when it wraps. -->
+    <div class="readouts">
+      <div id="part-info" class="part-info" hidden>
+        <!-- The name is the field itself: a part is renamed by typing over what
+             it is called, the way a material is in the Materials tab. What is
+             typed is taken when the field is finished with, not letter by
+             letter. -->
+        <input id="part-name" class="part-name" type="text" aria-label="Part name" spellcheck="false"
+          autocomplete="off" data-field="name"
+          title="What this part is called — Enter to keep it, Escape to leave it">
+        <span id="part-detail" class="part-detail"></span>
+        <span class="part-actions">
+          <select id="part-material" aria-label="Material" title="The material this part wears"></select>
+          <button id="part-split" type="button"
+            title="Cut this part into the loose pieces it is made of (S)">Split</button>
+          <button id="part-split-material" type="button"
+            title="Cut this part into one piece per material (M)">By material</button>
+          <button id="part-split-panels" type="button"
+            title="Cut the picked parts into body panels, along their shut lines (P)">Panels</button>
+          <!-- Ctrl and a click picks out a second part; merge joins everything
+               picked into one. Not shift: that is the camera's pan. -->
+          <button id="part-merge" type="button" disabled
+            title="Join several parts into one — ctrl-click another part to pick it too (J)">Merge</button>
+          <button id="part-delete" type="button"
+            title="Take the picked parts out of the scene (Delete)">Delete</button>
+        </span>
+      </div>
+      <p id="mesh-info" class="mesh-info">no file loaded</p>
     </div>
     <div id="drop" class="drop">
       <div class="drop-inner">
@@ -818,19 +904,22 @@ ul.record-tree .count { color: var(--muted); }
            name and arrives without them says which it is waiting for; drop
            those in afterwards and it reads again.</p>
         <p class="hint">Drag to orbit, shift-drag to pan, scroll to zoom. Click
-           a part to pick it out; pull the <em>explode</em> slider to take the
+           a part to pick it out; pull the <em>Explode</em> slider to take the
            model apart.</p>
       </div>
     </div>
   </section>
 
   <aside class="sidebar">
-    <nav class="tabs">
-      <button class="tab active" data-target="tab-report" type="button">Report</button>
-      <button class="tab" data-target="tab-materials" type="button">Materials</button>
-      <button class="tab" data-target="tab-tree" type="button">Records</button>
-    </nav>
-    <div id="tab-report" class="tab-panel active">
+    <div class="tabs" role="tablist" aria-label="About the file">
+      <button id="for-tab-report" class="tab active" data-target="tab-report" type="button" role="tab"
+        aria-controls="tab-report" aria-selected="true">Report</button>
+      <button id="for-tab-materials" class="tab" data-target="tab-materials" type="button" role="tab"
+        aria-controls="tab-materials" aria-selected="false" tabindex="-1">Materials</button>
+      <button id="for-tab-tree" class="tab" data-target="tab-tree" type="button" role="tab"
+        aria-controls="tab-tree" aria-selected="false" tabindex="-1">Records</button>
+    </div>
+    <div id="tab-report" class="tab-panel active" role="tabpanel" aria-labelledby="for-tab-report">
       <div id="panel" class="panel">
         <section class="panel-section placeholder">
           <h2>Nothing loaded yet</h2>
@@ -840,7 +929,7 @@ ul.record-tree .count { color: var(--muted); }
         </section>
       </div>
     </div>
-    <div id="tab-materials" class="tab-panel">
+    <div id="tab-materials" class="tab-panel" role="tabpanel" aria-labelledby="for-tab-materials">
       <div class="materials-bar">
         <span id="materials-status">Nothing loaded yet</span>
         <button id="materials-save" type="button" disabled>Save assignment</button>
@@ -859,7 +948,7 @@ ul.record-tree .count { color: var(--muted); }
         </section>
       </div>
     </div>
-    <div id="tab-tree" class="tab-panel">
+    <div id="tab-tree" class="tab-panel" role="tabpanel" aria-labelledby="for-tab-tree">
       <div id="tree" class="panel">
         <section class="panel-section placeholder">
           <h2>Record tree</h2>
@@ -12246,7 +12335,7 @@ const FbxPalette = (function () {
         + slider(group, 'opacity', set.opacity, 'Opacity')
         + mapsMarkup(group.entry, supplied)
         + '<div class="material-actions">'
-        + `<select data-key="${escape(group.origin)}" data-field="preset">`
+        + `<select data-key="${escape(group.origin)}" data-field="preset" aria-label="Preset">`
         + `<option value="">Preset…</option>${options}</select>`
         + `<button type="button" data-key="${escape(group.origin)}" data-action="reset">`
         + 'From file</button>'
@@ -18765,6 +18854,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     splitPanels: $('split-panels'),
     partMerge: $('part-merge'),
     partDelete: $('part-delete'),
+    viewToggle: $('view-toggle'),
+    viewTools: $('view-tools'),
     undo: $('undo'),
     redo: $('redo'),
     restoreAll: $('restore-all'),
@@ -18924,6 +19015,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
 
   function setStatus(text, kind = '') {
     dom.status.textContent = text || '';
+    dom.status.title = text || ''; // the header may not have room for all of it
     dom.status.className = `status ${kind}`;
   }
 
@@ -20962,7 +21054,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
      * pieces of itself, and the button says which of the two it is about to
      * do — the edit is not the same one under a different name. */
     const joined = !!(part && part.segment && part.segment.cuts);
-    dom.partSplit.textContent = joined ? 'unmerge' : 'split';
+    dom.partSplit.textContent = joined ? 'Unmerge' : 'Split';
     dom.partSplit.title = joined
       ? 'Put this part back into the parts it was merged from (S)'
       : 'Cut this part into the loose pieces it is made of (S)';
@@ -20989,7 +21081,6 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     };
     steps(dom.undo, history.past, 'Undo', 'Ctrl+Z');
     steps(dom.redo, history.future, 'Redo', 'Ctrl+Y');
-    dom.restoreAll.hidden = !edited() && !history.past.length;
     dom.restoreAll.disabled = !edited();
   }
 
@@ -23041,7 +23132,15 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
    * describes and the one a single-part edit acts on. An empty list is nothing
    * selected.
    */
+  /** Open or fold the row of view settings, which only a narrow stage folds. */
+  function unfoldView(open) {
+    dom.viewTools.classList.toggle('open', open);
+    dom.viewToggle.setAttribute('aria-expanded', String(open));
+  }
+
   function setSelection(indices) {
+    // What was picked is told where a narrow stage has the view's settings.
+    unfoldView(false);
     const seen = new Set();
     selectedParts = indices.filter((index) => {
       if (!Number.isInteger(index) || index < 0 || index >= partTable.length) return false;
@@ -24376,14 +24475,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
   function stopClip() {
     if (clipPlaying) cancelAnimationFrame(clipPlaying);
     clipPlaying = 0;
-    dom.animPlay.textContent = 'play';
+    dom.animPlay.textContent = 'Play';
   }
 
   /** Sweep the position back and forth, which is what watching one is. */
   function playClip() {
     if (!clipWorn) return;
     stopClip();
-    dom.animPlay.textContent = 'stop';
+    dom.animPlay.textContent = 'Stop';
     let last = null;
     /* Back and forth rather than round and round: both ends of a clip are the
      * ends of something — shut and open, straight ahead and full lock — and a
@@ -25028,6 +25127,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
     });
     dom.partMerge.addEventListener('click', () => mergeParts(selectedParts));
     dom.partDelete.addEventListener('click', () => deleteParts(selectedParts));
+    dom.viewToggle.addEventListener('click', () => {
+      unfoldView(!dom.viewTools.classList.contains('open'));
+    });
     dom.undo.addEventListener('click', undoEdit);
     dom.redo.addEventListener('click', redoEdit);
     dom.restoreAll.addEventListener('click', restoreAll);
@@ -25073,9 +25175,22 @@ if (typeof module !== 'undefined' && module.exports) module.exports = FbxViewer;
 
     bindMaterials();
 
-    dom.tabs.forEach((tab) => {
+    dom.tabs.forEach((tab, at) => {
+      // One stop for the keyboard, and the arrows between them.
+      tab.addEventListener('keydown', (event) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const next = dom.tabs[(at + step + dom.tabs.length) % dom.tabs.length];
+        next.focus();
+        next.click();
+      });
       tab.addEventListener('click', () => {
-        dom.tabs.forEach((t) => t.classList.toggle('active', t === tab));
+        dom.tabs.forEach((t) => {
+          t.classList.toggle('active', t === tab);
+          t.setAttribute('aria-selected', String(t === tab));
+          t.tabIndex = t === tab ? 0 : -1;
+        });
         document.querySelectorAll('.tab-panel').forEach((p) => {
           p.classList.toggle('active', p.id === tab.dataset.target);
         });

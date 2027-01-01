@@ -214,7 +214,7 @@ async function main() {
     says: document.getElementById('anim-play').textContent,
   }));
   check('the position moves along on its own', sweeping.at > 0, `at ${sweeping.at}`);
-  check('and the button offers to stop', sweeping.says === 'stop', sweeping.says);
+  check('and the button offers to stop', sweeping.says === 'Stop', sweeping.says);
 
   await page.click('#anim-play');
   await page.waitForTimeout(500);
@@ -227,7 +227,7 @@ async function main() {
   }));
   check('stopping leaves it where it was rather than at either end',
     stopped.at === held && stopped.at > 0, `${held} then ${stopped.at}`);
-  check('and the button offers to play again', stopped.says === 'play', stopped.says);
+  check('and the button offers to play again', stopped.says === 'Play', stopped.says);
 
   /* Dragging is the other way of playing one, and the two must not both be
    * driving the slider: a sweep left running under the hand fights it. */
